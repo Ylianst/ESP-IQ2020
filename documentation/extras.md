@@ -285,6 +285,7 @@ text_sensor:
         - 5 -> Power and ready flash
         - 6 -> Power and ready alternate
         - 7 -> Power and ready salt error
+        - 8 -> Salt system reminder
 ```
 
 You can remove the `internal: true` line if you want the numeric value to be available in Home Assistant, otherwise you will have the "Logo Lights" shown with a text value.
