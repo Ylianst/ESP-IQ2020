@@ -885,6 +885,7 @@ int IQ2020Component::processIQ2020Command() {
 			if (processingBuffer[16] == 0x05) logo_lights = 5; // Power and ready flash
 			if ((processingBuffer[16] & 0x20) == 0x20) logo_lights = 6; // Power & ready alternate
 			if ((processingBuffer[16] & 0x1C) == 0x10) logo_lights = 7; // Power & ready salt error
+			if (processingBuffer[16] == 0x16) logo_lights = 8; // Salt system reminder
 			if (this->logo_lights_sensor_) this->logo_lights_sensor_->publish_state(logo_lights);
 #endif
 
