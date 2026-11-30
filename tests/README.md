@@ -1,9 +1,12 @@
 # Development checks
 
 Use Python 3.12 and `pip install -r requirements-test.txt` for the pinned ESPHome baseline.
-Host tests need Clang or GCC with AddressSanitizer and UndefinedBehaviorSanitizer.
+Host control tests use Clang or GCC with AddressSanitizer and UndefinedBehaviorSanitizer,
+or MSVC from an initialized Windows developer shell.
 
 Run available native tests with `python -m unittest discover -s tests -v`.
+Control tests exercise maintained/dev production methods with transport stubs,
+including legacy select option layouts and sensor-independent filter parsing.
 Run each `tests/esphome/test_*_schemas.py` file with the ESPHome Python environment.
 Generate or compile a selected configuration with
 `python tests/esphome/check.py --stage compile --case full`.

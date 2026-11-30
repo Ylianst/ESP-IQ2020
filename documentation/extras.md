@@ -85,6 +85,16 @@ Selecting `Cycle` starts the color cycle and `Color Cycle Speed` sets its speed;
       - Cycle Off
 ```
 
+An explicit speed `Off` cancels an earlier pending `Cycle` selection. Selecting
+`Cycle` again afterwards restarts it, using Normal speed if the reported speed is
+Off. Speed changes apply to all running zones, including zones without a color
+select. With no cycle running, a non-Off speed starts the first configured color
+select that includes Cycle; seven-option solid-color-only selects are not started.
+Existing seven/eight-option lists and the optional ninth option keep their order.
+Panel changes to a different solid color clear the frozen-cycle display. A panel
+change that leaves the reported color unchanged cannot be distinguished from a
+frozen cycle.
+
 ```
 number:
   - platform: iq2020

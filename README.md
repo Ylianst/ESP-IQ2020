@@ -171,4 +171,5 @@ For added features and details:
   - [Development tests and ESPHome build matrix](tests/README.md)
 
 Known Issues:
+  - Upgrading existing IQ/salt duration sensors from unitless values to hours/days may require a Home Assistant statistics repair. Raw values are unchanged; review [sensor metadata migration notes](documentation/sensor-metadata-validation.md#remaining-hardware--home-assistant-validation) before upgrading.
   - IQ2020 boards prior to 2014 will not work with this integration. See [Tested Hot Tubs](https://github.com/Ylianst/ESP-IQ2020/blob/main/documentation/tested.md) for details.

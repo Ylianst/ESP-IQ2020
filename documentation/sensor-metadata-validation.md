@@ -20,6 +20,14 @@ IQ remaining life and several salt-system counters lack duration metadata, makin
 
 ## Remaining hardware / Home Assistant validation
 
+**Upgrade warning:** Adding hours/days metadata to existing unitless sensors can
+raise Home Assistant's `units_changed` statistics repair issue. Raw values,
+entity keys and scaling are unchanged. Back up and review existing statistics,
+custom units, filters and templates before upgrading. Follow Home Assistant's
+repair guidance; only relabel historical statistics after confirming that their
+values already represent the intended hours/days. Do not automatically rescale
+or rewrite history.
+
 - Review existing HA statistics and templates that supplied custom units before rollout; verify continuity of recorder/statistics behavior after metadata changes.
 - Observe IQ remaining hours, cartridge changes, manual confirmations and generation counters over time. Their reset/replacement meanings remain distinct; no universal sensor-life formula or end-of-life threshold is asserted.
 - Confirm controller-specific runtime scaling and RTC timezone behavior from real captures. Numeric float32 timestamp precision is still limited.

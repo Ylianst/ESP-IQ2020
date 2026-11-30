@@ -802,13 +802,14 @@ int IQ2020Component::processIQ2020Command() {
 			// Record the color cycle state of each light zone.
 			for (int i = 0; i < 4; i++) {
 				int on = (processingBuffer[12 + i] != 0);
+				int raw = processingBuffer[20 + i];
 				// Stopping a running cycle freezes whatever color is showing, while the color byte keeps the
 				// cycle's base color. Remember that until a color is selected again.
 				if (lights_cycle_on[i] && !on) { lights_cycle_frozen[i] = 1; }
-				if (on) { lights_cycle_frozen[i] = 0; }
+				else if (on || ((raw >= 1) && (raw <= 7) && (raw != lights_color_raw[i]))) { lights_cycle_frozen[i] = 0; }
 				lights_cycle_on[i] = on;
 				lights_cycle_speed[i] = processingBuffer[16 + i];
-				lights_color_raw[i] = processingBuffer[20 + i];
+				lights_color_raw[i] = raw;
 			}
 
 			// A cycle speed above "Off" with no cycle running starts the cycle on the first configured light zone.
@@ -816,7 +817,12 @@ int IQ2020Component::processIQ2020Command() {
 				int running = 0;
 				for (int i = 0; i < 4; i++) { if (lights_cycle_on[i] || (lights_cycle_request[i] != 0)) running = 1; }
 				if (!running) {
-					for (int i = 0; i < 4; i++) { if (g_iq2020_select[i + 1] != NULL) { lights_cycle_request[i] = 1; break; } }
+					for (int i = 0; i < 4; i++) {
+						if ((g_iq2020_select[i + 1] != NULL) && (g_iq2020_select[i + 1]->traits.get_options().size() >= 8)) {
+							lights_cycle_request[i] = 1;
+							break;
+						}
+					}
 				}
 			}
 
@@ -828,7 +834,6 @@ int IQ2020Component::processIQ2020Command() {
 				int target = (select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET) ? select_pending[SELECT_LIGHTS_CYCLE_SPEED] : select_state[SELECT_LIGHTS_CYCLE_SPEED];
 				if ((target == NOT_SET) || (target < 0) || (target > 3)) target = 2;
 				for (int i = 0; i < 4; i++) {
-					if (g_iq2020_select[i + 1] == NULL) continue;
 					int want;
 					if (lights_cycle_request[i] == 1) { want = (target > 0) ? target : 2; }
 					else if (lights_cycle_request[i] == -1) { want = 0; }
@@ -844,7 +849,10 @@ int IQ2020Component::processIQ2020Command() {
 				if ((changes == 0) && (select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET)) { select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET; }
 			}
 
-			if (select_pending[SELECT_LIGHTS_CYCLE_SPEED] == NOT_SET) {
+			// Cycle requests use the reported speed as their target; do not replace it with an intermediate speed.
+			bool cycle_pending = false;
+			for (int i = 0; i < 4; i++) { if (lights_cycle_request[i] != 0) { cycle_pending = true; } }
+			if ((select_pending[SELECT_LIGHTS_CYCLE_SPEED] == NOT_SET) && !cycle_pending) {
 				// Report the cycle speed of the first light zone with a running cycle, 0 if none.
 				int speed = 0;
 				for (int i = 3; i >= 0; i--) { if (lights_cycle_on[i]) { speed = lights_cycle_speed[i]; } }
@@ -862,6 +870,7 @@ int IQ2020Component::processIQ2020Command() {
 					selectAction(i, select_pending[i]);
 				}
 				else {
+					select_pending[i] = NOT_SET;
 					setSelectState(i, val);
 				}
 			}
@@ -1018,6 +1027,15 @@ int IQ2020Component::processIQ2020Command() {
 				ESP_LOGD(TAG, "Changed Current Temp: %.1f, Target Temp: %.1f, Action: %d", current_temp, target_temp, temp_action);
 			}
 
+			if (cmdlen == 140) {
+				// Economy and filter controls do not depend on numeric sensors being configured.
+				setSwitchState(SWITCH_ECON, (processingBuffer[127] & 1));
+#ifdef USE_IQ2020_NUMBER
+				setNumberState(NUMBER_FILTER1_LENGTH, processingBuffer[123] + (processingBuffer[124] << 8));
+				setNumberState(NUMBER_FILTER2_LENGTH, processingBuffer[125] + (processingBuffer[126] << 8));
+#endif
+			}
+
 #ifdef USE_SENSOR
 			// Temperature sensors
 			if (temp_celsius) {
@@ -1080,15 +1098,6 @@ int IQ2020Component::processIQ2020Command() {
 			if (cmdlen == 140) {
 				if (this->pcb_f_temperature_sensor_) this->pcb_f_temperature_sensor_->publish_state((float)processingBuffer[128]);
 				if (this->pcb_c_temperature_sensor_) this->pcb_c_temperature_sensor_->publish_state((float)esphome::fahrenheit_to_celsius((float)processingBuffer[128]));
-
-				// Economy / sleep mode, bit 0 of the filter flag byte
-				setSwitchState(SWITCH_ECON, (processingBuffer[127] & 1));
-
-#ifdef USE_IQ2020_NUMBER
-				// Filter cycle lengths in minutes, F1 at 123-124 and F2 at 125-126 (little endian)
-				setNumberState(NUMBER_FILTER1_LENGTH, processingBuffer[123] + (processingBuffer[124] << 8));
-				setNumberState(NUMBER_FILTER2_LENGTH, processingBuffer[125] + (processingBuffer[126] << 8));
-#endif
 
 				// Read the real time clock, for example:
 				//   00312111 - Time hh:mm:ss, 17:33:49
@@ -1319,6 +1328,12 @@ void IQ2020Component::selectAction(unsigned int selectid, int state) {
 	case SELECT_LIGHTS_CYCLE_SPEED: // Lights cycle speed
 	{
 		select_pending[selectid] = state;
+		if (state == 0) {
+			for (int i = 0; i < 4; i++) {
+				if (lights_cycle_on[i] || (lights_cycle_request[i] == 1)) { lights_cycle_request[i] = -1; }
+				if (select_pending[SELECT_LIGHTS1_COLOR + i] == 8) { select_pending[SELECT_LIGHTS1_COLOR + i] = NOT_SET; }
+			}
+		}
 		next_poll = ::millis() + 100;
 		return;
 	}
@@ -1331,6 +1346,7 @@ void IQ2020Component::selectAction(unsigned int selectid, int state) {
 		int zone = selectid - 1;
 		select_pending[selectid] = state;
 		if (state == 8) {
+			if (select_pending[SELECT_LIGHTS_CYCLE_SPEED] == 0) { select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET; }
 			// Start the color cycle. Send the "cycle" command for controllers that support it; the
 			// status handler then uses "faster" (0x07) if the cycle has not started.
 			if (!lights_cycle_on[zone] && (lights_color_raw[zone] != 8)) {
