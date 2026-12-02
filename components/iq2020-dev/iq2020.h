@@ -346,6 +346,7 @@ protected:
 	bool version_polling_done = false; // Stop gating polling on the version string (got it, gave up, or not configured)
 	int got_audio_data = 0;
 	int got_iq_data = 0;
+	unsigned long last_iq_poll = 0;
 	bool temp_celsius = false;
 	int temp_action = NOT_SET;
 	int coolzone_mode = NOT_SET;    // Last known coolzone mode (0x00 to 0x04)

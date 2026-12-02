@@ -323,5 +323,224 @@ class ControlTests(unittest.TestCase):
         self.run_case("filters", economy=True)
 
 
+def polling_harness():
+    source = (ROOT / "components" / "iq2020-dev" / "iq2020.cpp").read_text(encoding="utf-8-sig")
+    header = (ROOT / "components" / "iq2020-dev" / "iq2020.h").read_text(encoding="utf-8-sig")
+    code = r'''
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#define ESP_LOGD(...)
+#define ESP_LOGW(...)
+#define ESP_LOGE(...)
+#define USE_TEXT_SENSOR
+unsigned long clock_ms = 1000;
+unsigned long millis() { return clock_ms; }
+void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+void *checked_memcpy(void *dst, const void *src, size_t size) {
+    auto d = reinterpret_cast<uintptr_t>(dst), s = reinterpret_cast<uintptr_t>(src);
+    require(size == 0 || (d < s ? s - d >= size : d - s >= size), "Overlapping memcpy");
+    return std::memcpy(dst, src, size);
+}
+#define memcpy checked_memcpy
+struct Sensor {};
+struct GPIO {
+    void digital_write(bool) {}
+    bool digital_read() { return false; }
+};
+struct Stream {
+    std::vector<std::vector<unsigned char>> sent;
+    void write_array(const unsigned char *data, int len) { sent.emplace_back(data, data + len); }
+    void flush() {}
+    int iq_count() const {
+        return std::count_if(sent.begin(), sent.end(), [](const auto &packet) { return packet[1] == 0x37; });
+    }
+};
+'''
+    code += "\n".join(re.findall(r"^#define .+$", header, flags=re.M)) + r'''
+class IQ2020Component {
+public:
+    Stream *stream_;
+    GPIO *flow_control_pin_ = nullptr, *trigger_poll_pin_ = nullptr;
+    Sensor *version_sensor_ = nullptr;
+#ifdef USE_SENSOR
+    Sensor *iq_va_sensor_ = nullptr, *iq_vb_sensor_ = nullptr, *iq_vc_sensor_ = nullptr;
+    Sensor *iq_orp_sensor_ = nullptr, *iq_chlorine_sensor_ = nullptr, *iq_ph_sensor_ = nullptr;
+    Sensor *iq_hoursleft_sensor_ = nullptr;
+#endif
+    bool active_ = true, legacy_polling_ = false, version_polling_done = false;
+    int delay_start_ = 30, version_poll_count = 0, got_iq_data = 0, polling_rate_ = 65;
+    unsigned long activate_at_ = 0, next_poll = 0, next_retry = 0, last_iq_poll = 0;
+    unsigned long connectionKit = 1, last_pin_check_time = 0;
+    int next_retry_count = 0, switch_pending[SWITCHCOUNT];
+    std::string versionstr;
+    unsigned char outboundBuffer[IQ2020OUTBUFLEN] = {}, processingBuffer[IQ202BUFLEN] = {};
+    int processingBufferLen = 0;
+    std::vector<std::vector<unsigned char>> received;
+    IQ2020Component(Stream *stream) : stream_(stream) {
+        std::fill_n(switch_pending, SWITCHCOUNT, NOT_SET);
+    }
+    void accept() {}
+    void read() {}
+    void flush() {}
+    void write() {}
+    void cleanup() {}
+    void setSwitchState(int, bool) {}
+    void set_active(bool value) { active_ = value; }
+    void switchAction(int, int) {}
+    void loop();
+    void pollState();
+    void sendIQ2020Command(unsigned char, unsigned char, unsigned char, unsigned char*, int);
+    void processRawIQ2020Data(unsigned char*, int);
+    int processIQ2020Command() {
+        if (processingBufferLen == 0 || processingBufferLen < processingBuffer[0]) return 0;
+        int length = processingBuffer[0];
+        received.emplace_back(processingBuffer, processingBuffer + length);
+        return length;
+    }
+    void begin() {
+'''
+    start = source.index("\t// If configured active, hold off")
+    end = source.index("\n}\n", start)
+    code += source[start:end] + "\n}\n};\n"
+    for name in ("loop", "pollState", "sendIQ2020Command", "processRawIQ2020Data"):
+        code += method(source, "void IQ2020Component::" + name + "(") + "\n"
+    code += r'''
+void startup() {
+    Stream stream;
+    Sensor sensor;
+    IQ2020Component c(&stream);
+#ifdef USE_SENSOR
+    c.iq_ph_sensor_ = &sensor;
+#endif
+    clock_ms = 1000;
+    c.begin();
+    for (clock_ms = 1001; clock_ms < 31000; ++clock_ms) c.loop();
+    require(stream.sent.empty(), "Startup delay must prevent transmission");
+    require(c.got_iq_data == 0 && !c.version_polling_done, "Inactive polls must not consume attempts");
+    clock_ms = 31006;
+    c.loop();
+    require(c.active_, "Startup delay must automatically enable transmission");
+#ifdef USE_SENSOR
+    require(stream.iq_count() == 1, "pH-only config must poll after activation");
+#else
+    require(stream.sent.size() == 1 && stream.sent[0][5] == 2, "No-sensor config must still poll spa");
+#endif
+    IQ2020Component version(&stream);
+    version.version_sensor_ = &sensor;
+    version.active_ = false;
+    version.pollState();
+    require(version.version_poll_count == 0, "Inactive version polls must not consume attempts");
+}
+void retry() {
+#ifdef USE_SENSOR
+    Stream stream;
+    Sensor sensor;
+    IQ2020Component c(&stream);
+    c.iq_orp_sensor_ = &sensor;
+    clock_ms = 1000; c.pollState();
+    clock_ms = 6000; c.pollState();
+    clock_ms = 11000; c.pollState();
+    require(stream.iq_count() == 3, "ORP-only config must make initial attempts");
+    clock_ms = 12000; c.pollState();
+    require(stream.sent.back()[5] == 2, "General polling must continue between IQ retries");
+    c.next_poll = 200000;
+    clock_ms = 75999; c.loop();
+    require(stream.iq_count() == 3, "Retry must respect the 65-second interval");
+    clock_ms = 76000; c.loop();
+    require(stream.iq_count() == 4, "IQ retry must not be postponed by other spa traffic");
+    c.next_poll = 300000;
+    clock_ms = 141000; c.loop();
+    require(stream.iq_count() == 5, "Unanswered IQ polls must continue retrying");
+    c.got_iq_data = 5;
+    clock_ms = 206000; c.pollState();
+    require(stream.iq_count() == 5 && stream.sent.back()[5] == 2, "A received IQ response must stop retries");
+    c.got_iq_data = 3;
+    c.polling_rate_ = 5;
+    c.last_iq_poll = std::numeric_limits<unsigned long>::max() - 1000;
+    c.next_poll = std::numeric_limits<unsigned long>::max();
+    clock_ms = c.last_iq_poll + 4999; c.loop();
+    require(stream.iq_count() == 5, "Wrapped retry must not fire early");
+    clock_ms = c.last_iq_poll + 5000; c.loop();
+    require(stream.iq_count() == 6, "Retry interval must support custom rates and clock wraparound");
+#endif
+}
+void receive() {
+    Stream stream;
+    IQ2020Component c(&stream);
+    unsigned char batch[] = {2, 11, 6, 21, 22, 23, 24, 25, 4, 31};
+    c.processRawIQ2020Data(batch, sizeof(batch));
+    require(c.received == std::vector<std::vector<unsigned char>>{{2, 11}, {6, 21, 22, 23, 24, 25}},
+            "Batched packets must survive overlapping compaction");
+    require(c.processingBufferLen == 2, "Incomplete packet must remain buffered");
+    unsigned char tail[] = {32, 33};
+    c.processRawIQ2020Data(tail, sizeof(tail));
+    require(c.received.back() == std::vector<unsigned char>{4, 31, 32, 33} && c.processingBufferLen == 0,
+            "Fragmented packet must finish without corruption");
+}
+int main(int argc, char **argv) {
+    try {
+        require(argc == 2, "Expected test case");
+        std::string name = argv[1];
+        if (name == "startup") startup();
+        else if (name == "retry") retry();
+        else if (name == "receive") receive();
+        else throw std::runtime_error("Unknown test case");
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}
+'''
+    return code
+
+
+class DevPollingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.work = tempfile.TemporaryDirectory(prefix="iq2020-polling-")
+        cls.addClassCleanup(cls.work.cleanup)
+        compiler = next((shutil.which(name) for name in ("clang++", "g++", "cl") if shutil.which(name)), None)
+        if compiler is None:
+            raise RuntimeError("Native polling tests require Clang, GCC, or an initialized MSVC developer shell.")
+        path = Path(cls.work.name) / "polling.cpp"
+        path.write_text(polling_harness(), encoding="utf-8")
+        cls.executables = []
+        for sensors in (True, False):
+            exe = path.with_name("polling-" + ("sensors" if sensors else "no-sensors") + ".exe")
+            if Path(compiler).stem.lower() == "cl":
+                command = [compiler, "/nologo", "/EHsc", "/std:c++17", str(path), "/Fe:" + str(exe)]
+                if sensors:
+                    command.append("/DUSE_SENSOR")
+            else:
+                command = [compiler, "-std=c++17", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", str(path), "-o", str(exe)]
+                if sensors:
+                    command.append("-DUSE_SENSOR")
+            result = subprocess.run(command, cwd=cls.work.name, capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError(result.stdout + result.stderr)
+            cls.executables.append(exe)
+
+    def run_case(self, name):
+        for executable in self.executables:
+            with self.subTest(configuration=executable.name):
+                result = subprocess.run([str(executable), name], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_startup_preserves_attempts_and_polls_without_chlorine(self):
+        self.run_case("startup")
+
+    def test_unanswered_iq_retries_without_starving_general_polling(self):
+        self.run_case("retry")
+
+    def test_batched_and_fragmented_receive_compaction(self):
+        self.run_case("receive")
+
+
 if __name__ == "__main__":
     unittest.main()

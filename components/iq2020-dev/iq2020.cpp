@@ -181,7 +181,8 @@ void IQ2020Component::loop() {
 		}
 	}
 
-	if (next_poll < now) { next_poll = now + 5000; pollState(); }
+	bool iq_retry_due = active_ && (got_iq_data == 3) && ((now - last_iq_poll) >= (this->polling_rate_ * 1000UL));
+	if ((next_poll < now) || iq_retry_due) { next_poll = now + 5000; pollState(); }
 }
 
 void IQ2020Component::dump_config() {
@@ -343,7 +344,7 @@ void IQ2020Component::processRawIQ2020Data(unsigned char* data, int len) {
 	int processedData = 0;
 	while ((processedData = processIQ2020Command()) > 0) {
 		// Move the remaining data to the front of the buffer
-		if (processedData < processingBufferLen) { memcpy(processingBuffer, processingBuffer + processedData, processingBufferLen - processedData); }
+		if (processedData < processingBufferLen) { memmove(processingBuffer, processingBuffer + processedData, processingBufferLen - processedData); }
 		processingBufferLen -= processedData;
 	}
 }
@@ -1628,6 +1629,8 @@ void IQ2020Component::setCoolzoneMode(int mode) {
 }
 
 void IQ2020Component::pollState() {
+	if (!active_) return;
+
 	// If we don't have the version string, fetch it now.
 	if (versionstr.empty() && !version_polling_done) {
 #ifdef USE_TEXT_SENSOR
@@ -1664,15 +1667,22 @@ void IQ2020Component::pollState() {
 	}
 #endif
 
-	if ((got_iq_data < 3) && (this->iq_chlorine_sensor_)) {
+#ifdef USE_SENSOR
+	if ((got_iq_data < 5) &&
+		(this->iq_va_sensor_ || this->iq_vb_sensor_ || this->iq_vc_sensor_ || this->iq_orp_sensor_ ||
+		 this->iq_chlorine_sensor_ || this->iq_ph_sensor_ || this->iq_hoursleft_sensor_) &&
+		((got_iq_data < 3) || ((::millis() - last_iq_poll) >= (this->polling_rate_ * 1000UL)))) {
+		if (got_iq_data == 3) { ESP_LOGW(TAG, "Freshwater IQ not responding, retrying"); }
 		ESP_LOGD(TAG, "Poll Freshwater IQ");
-		got_iq_data++;
+		if (got_iq_data < 3) { got_iq_data++; }
+		last_iq_poll = ::millis();
 		// Get Freshwater IQ status. No command can be sent after this one since this module will
 		// respond right away even of more data is being sent.
 		unsigned char cmd[] = { 0x23, 0xD1, 0x00 };
 		sendIQ2020Command(0x37, 0x1F, 0x40, cmd, sizeof(cmd));
 		return;
 	}
+#endif
 
 	if (legacy_polling_) {
 		ESP_LOGD(TAG, "LegacyPoll");
