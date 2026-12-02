@@ -7,7 +7,7 @@ or MSVC from an initialized Windows developer shell.
 Run available native tests with `python -m unittest discover -s tests -v`.
 Control tests exercise maintained/dev production methods with transport stubs,
 including legacy select option layouts and sensor-independent filter parsing.
-Dev-only regressions also cover delayed IQ initialization, unanswered IQ retries,
+Maintained/dev regressions also cover delayed IQ initialization, unanswered IQ retries,
 sensor-independent polling, and overlapping receive-buffer compaction.
 Run each `tests/esphome/test_*_schemas.py` file with the ESPHome Python environment.
 Generate or compile a selected configuration with

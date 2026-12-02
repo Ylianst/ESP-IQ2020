@@ -323,9 +323,9 @@ class ControlTests(unittest.TestCase):
         self.run_case("filters", economy=True)
 
 
-def polling_harness():
-    source = (ROOT / "components" / "iq2020-dev" / "iq2020.cpp").read_text(encoding="utf-8-sig")
-    header = (ROOT / "components" / "iq2020-dev" / "iq2020.h").read_text(encoding="utf-8-sig")
+def polling_harness(component):
+    source = (component / "iq2020.cpp").read_text(encoding="utf-8-sig")
+    header = (component / "iq2020.h").read_text(encoding="utf-8-sig")
     code = r'''
 #include <algorithm>
 #include <cstdint>
@@ -500,7 +500,7 @@ int main(int argc, char **argv) {
     return code
 
 
-class DevPollingTests(unittest.TestCase):
+class PollingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.work = tempfile.TemporaryDirectory(prefix="iq2020-polling-")
@@ -508,23 +508,24 @@ class DevPollingTests(unittest.TestCase):
         compiler = next((shutil.which(name) for name in ("clang++", "g++", "cl") if shutil.which(name)), None)
         if compiler is None:
             raise RuntimeError("Native polling tests require Clang, GCC, or an initialized MSVC developer shell.")
-        path = Path(cls.work.name) / "polling.cpp"
-        path.write_text(polling_harness(), encoding="utf-8")
         cls.executables = []
-        for sensors in (True, False):
-            exe = path.with_name("polling-" + ("sensors" if sensors else "no-sensors") + ".exe")
-            if Path(compiler).stem.lower() == "cl":
-                command = [compiler, "/nologo", "/EHsc", "/std:c++17", str(path), "/Fe:" + str(exe)]
-                if sensors:
-                    command.append("/DUSE_SENSOR")
-            else:
-                command = [compiler, "-std=c++17", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", str(path), "-o", str(exe)]
-                if sensors:
-                    command.append("-DUSE_SENSOR")
-            result = subprocess.run(command, cwd=cls.work.name, capture_output=True, text=True)
-            if result.returncode:
-                raise RuntimeError(result.stdout + result.stderr)
-            cls.executables.append(exe)
+        for component in ("iq2020", "iq2020-dev"):
+            path = Path(cls.work.name) / (component + ".cpp")
+            path.write_text(polling_harness(ROOT / "components" / component), encoding="utf-8")
+            for sensors in (True, False):
+                exe = path.with_name(component + ("-sensors" if sensors else "-no-sensors") + ".exe")
+                if Path(compiler).stem.lower() == "cl":
+                    command = [compiler, "/nologo", "/EHsc", "/std:c++17", str(path), "/Fe:" + str(exe)]
+                    if sensors:
+                        command.append("/DUSE_SENSOR")
+                else:
+                    command = [compiler, "-std=c++17", "-fsanitize=address,undefined", "-fno-omit-frame-pointer", str(path), "-o", str(exe)]
+                    if sensors:
+                        command.append("-DUSE_SENSOR")
+                result = subprocess.run(command, cwd=cls.work.name, capture_output=True, text=True)
+                if result.returncode:
+                    raise RuntimeError(result.stdout + result.stderr)
+                cls.executables.append(exe)
 
     def run_case(self, name):
         for executable in self.executables:
