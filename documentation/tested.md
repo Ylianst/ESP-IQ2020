@@ -2352,3 +2352,15 @@ Status: Works as expected.
 
 <img width="1920" height="1440" alt="image" src="https://github.com/user-attachments/assets/520bd991-5625-4020-80a6-7896c164fb57" />
 
+## HotSpring Vanguard 2011
+
+- Status: Works great. Temperature, jets, power usage, and sensors all work as expected. Lights are on/off only.
+- Version: Control board 76836, P/N 1302501-3 Rev. K, firmware 1.110
+- Modules: None
+- Interface: Waveshare ESP32-S3-RS485-CAN-U with external SMA antenna connector
+
+Notes:
+- Mounted a basic external 2.4 GHz antenna on the outside of the hot tub for optimal Wi-Fi signal to the house.
+- Direct connection to the ESP32 IP and integration via Home Assistant OS (HAOS) both work well.
+- Hot tub is under a Covana cover and in excellent condition.
+<img width="1280" height="783" alt="2011HOTSPRINGS" src="https://github.com/user-attachments/assets/10a511ee-19f5-4fd1-b762-77c61e681148" />
