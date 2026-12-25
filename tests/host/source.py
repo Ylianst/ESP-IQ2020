@@ -38,6 +38,10 @@ def generate(kind, component=COMPONENT):
         methods.append(block((COMPONENT / 'iq2020.h').read_text(), 'void set_active(').replace('void set_active(', 'void IQ2020Component::set_active('))
         methods += [block((COMPONENT / 'number/iq2020_number.cpp').read_text(), 'void IQ2020Number::control('),
                     block((COMPONENT / 'fan/iq2020_fan.cpp').read_text(), 'void IQ2020Fan::control(')]
+        start = source.index('// IQ2020 -> Salt System Request')
+        end = source.index('// IQ2020 -> SPA connection kit Response', start)
+        methods.append('void IQ2020Component::saltFrame(unsigned char *processingBuffer, int cmdlen) {\n'
+                       + source[start:end] + '\n}')
         ack = block(source, 'if ((pending_temp != NOT_SET) && (cmdlen == 9)')
         methods.append('void IQ2020Component::acknowledgeTemperature() { int cmdlen=9; unsigned char processingBuffer[9]={0,0,0,0,0,1,9,6,0};\n' + ack + '\n}')
     elif kind == 'rx':

@@ -6,6 +6,8 @@
 struct FakeClimate {void updateTempsC(float,float,int){} void updateTempsF(float,float,int){}};
 FakeClimate *g_iq2020_climate=nullptr;
 struct IQ2020Component {
+  static constexpr int cmdlen = 140;
+  void setSwitchState(unsigned int, int) {}
   int climateActionCode(){return 0;}
   unsigned char processingBuffer[140]{};
   bool temp_celsius=false;

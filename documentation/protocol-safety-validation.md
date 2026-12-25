@@ -1,6 +1,12 @@
 # Protocol safety validation
 
-Local validation date: November 13, 2026.
+## Refresh against upstream `9f83ba3`
+
+Upstream now provides receive-buffer compaction and additional polling tests.
+The protocol harness includes the long status containing the filter controls.
+The refreshed suite includes the upstream lighting, filter and polling tests.
+
+The build and test counts below describe the original November 13, 2026 revision.
 
 Receive-buffer compaction can pass overlapping memory to `memcpy`, and audio replies can copy more than the 20-byte field capacity. Temperature parsing also reads beyond the four-byte wire field and turns malformed text into a reported zero. This change bounds those operations and reports invalid temperature fields as unknown.
 
@@ -11,7 +17,7 @@ Receive-buffer compaction can pass overlapping memory to `memcpy`, and audio rep
 - Parse target, current and outlet temperatures as exact four-byte ASCII fields. Retain valid zero values; reject malformed fields. Cancel pending temperature intent when the observed units change.
 - Mirror the maintained component in `iq2020-dev`. Backport only receive/audio/outgoing-capacity fixes to the archived legacy component.
 
-## Validation
+## Original validation
 
 - 14 native tests pass with AddressSanitizer and UndefinedBehaviorSanitizer; no expected failures or skipped tests.
 - One full-feature ESP32/M5Stack Atom firmware configuration compiles with ESPHome 2026.10.2 and ESP-IDF.
@@ -31,7 +37,7 @@ Use Python 3.12 and install `requirements-test.txt`. Native tests also need Clan
 or GCC with address/undefined-behavior sanitizers.
 
 ```sh
-python -m unittest discover -s tests -p test_protocol.py -v
+python -m unittest discover -s tests -v
 python tests/esphome/check.py --stage compile --case full
 ```
 

@@ -68,7 +68,34 @@ select:
     name: Color Cycle Speed
     id: lights_cycle_speed
     datapoint: 5
+```
 
+Selecting `Cycle` starts the color cycle and `Color Cycle Speed` sets its speed; `Off` stops the cycle and holds the current color. Some controllers ignore the cycle color command, so the cycle is also started with the "faster" light command when needed. Stopping the cycle freezes whatever color is showing. Any color select may list a 9th option, shown while the cycle is stopped mid-way or on the panel's wheel slot (for example a panel "Wheel off" setting). Selecting it stops the cycle:
+
+```
+    options:
+      - Violet
+      - Blue
+      - Cyan
+      - Green
+      - White
+      - Yellow
+      - Red
+      - Cycle
+      - Cycle Off
+```
+
+An explicit speed `Off` cancels an earlier pending `Cycle` selection. Selecting
+`Cycle` again afterwards restarts it, using Normal speed if the reported speed is
+Off. Speed changes apply to all running zones, including zones without a color
+select. With no cycle running, a non-Off speed starts the first configured color
+select that includes Cycle; seven-option solid-color-only selects are not started.
+Existing seven/eight-option lists and the optional ninth option keep their order.
+Panel changes to a different solid color clear the frozen-cycle display. A panel
+change that leaves the reported color unchanged cannot be distinguished from a
+frozen cycle.
+
+```
 number:
   - platform: iq2020
     id: lights1_intensity
@@ -285,6 +312,7 @@ text_sensor:
         - 5 -> Power and ready flash
         - 6 -> Power and ready alternate
         - 7 -> Power and ready salt error
+        - 8 -> Salt system reminder
 ```
 
 You can remove the `internal: true` line if you want the numeric value to be available in Home Assistant, otherwise you will have the "Logo Lights" shown with a text value.
