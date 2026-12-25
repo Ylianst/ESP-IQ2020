@@ -165,6 +165,189 @@ On the remote colors are:
 
 Also, light intensity is 0 to 3, not 0 to 5 like other models.
 
+## 2023 Limelight Beam (BMI, dealer-converted to 230V)
+
+- **Version:** 2.04D 1 E002HL22.0 (same as the Limelight Pulse 2023 entry)
+- **Interface:** M5Stack ATOM Lite + ATOM Tail485, TX GPIO26 / RX GPIO32, 38400 baud
+- **Connection:** IQ2020 "Peripheral Interface" header J19 (both peripheral headers were free, so no expansion board needed). On this board, pin 2 = 12V and pin 4 = GND, confirmed with a multimeter. My Tail485 revision labels its terminals B, A, V, G from left to right (V = 12V in), which differs from one of the README photos (not all of them), so match by label, not position.
+- **Working:** current/target/outlet/controller temperatures, setpoint, Jets 1 (one speed), lights on/off, spa lock, temperature lock, clean cycle, summer timer.
+- **Jets 2:** the tub's own interface shows Jets 1 and Jets 2, but only Jets 1 functions, so Jets 2 is left out of the config below. The board's JET PUMP 2 terminals appear to be unused, so this tub probably has no second pump.
+- **Lights:** all tested and working for two zones, with no off-by-one on either:
+  - Interior: color datapoint 1, intensity datapoint 7
+  - Exterior: color datapoint 4, intensity datapoint 10
+  - Color order: Blue, Cyan, Green, White, Yellow, Red, Magenta, Cycle (matches the Pulse 2023 list)
+  - Intensity range 0–3 (`maximum: 3`)
+  - Cycle and Color Cycle Speed work as expected.
+  - Quirk: changing to a solid color steps through the colors in between before landing (e.g. Yellow → White briefly flashes the colors between them). The steps are instant, not a fade.
+- **Power sensors (the sample config's labels are misleading on this tub):**
+  - `power_l1`: jet pumps, ~1.7 kW with Jets 1 on
+  - `power_l2`: heater, ~5.4 kW while heating, ~0 W idle
+  - `power_heater`: circulation pump (plus electronics/ozone), ~70–80 W continuous
+
+IQ2020 board, with the four wires to the Tail485 connected to the "Peripheral Interface" header (right of center):
+
+![2023 Limelight Beam IQ2020 board](https://github.com/user-attachments/assets/ff0bd6f7-2462-45bf-b843-0eb920e6d9d0)
+
+<details>
+<summary>Full ESPHome config</summary>
+
+```yaml
+esphome:
+  name: hot-tub
+  friendly_name: Hot Tub
+  comment: "Hot Spring Limelight Beam (2023, dealer-converted 230V)"
+
+esp32:
+  board: m5stack-atom
+  framework:
+    type: arduino
+
+logger:
+  baud_rate: 0
+  level: ERROR
+
+api:
+  encryption:
+    key: !secret hot_tub_api_key
+
+ota:
+  - platform: esphome
+    password: !secret hot_tub_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source: github://ylianst/esp-iq2020
+
+# GPIO26/32 is correct for M5Stack ATOM Lite + Tail485.
+uart:
+  id: SpaConnection
+  tx_pin: GPIO26
+  rx_pin: GPIO32
+  baud_rate: 38400
+
+iq2020:
+  uart_id: SpaConnection
+  polling_rate: 65
+  # Uncomment to sniff RS485 traffic (see documentation/debugging.md).
+  # port: 1234
+
+sensor:
+  - platform: iq2020
+    current_f_temperature:
+      name: Current Temperature
+    target_f_temperature:
+      name: Target Temperature
+    outlet_f_temperature:
+      name: Heater Outlet
+    # On this tub: power_l1 = jet pumps, power_l2 = heater,
+    # power_heater = circulation pump (~70-80 W continuous).
+    power_l1:
+      name: Pumps Power
+    power_heater:
+      name: Circ Power
+    power_l2:
+      name: Heater Power
+    pcb_f_temperature:
+      name: Controller Temperature
+
+switch:
+  - platform: iq2020
+    name: Lights
+    id: lights_switch
+    icon: "mdi:lightbulb"
+    datapoint: 0
+  - platform: iq2020
+    name: Spa Lock
+    id: spa_lock_switch
+    icon: "mdi:lock"
+    datapoint: 1
+  - platform: iq2020
+    name: Temperature Lock
+    id: temp_lock_switch
+    icon: "mdi:lock"
+    datapoint: 2
+  - platform: iq2020
+    name: Clean Cycle
+    id: clean_cycle_switch
+    icon: "mdi:vacuum"
+    datapoint: 3
+  - platform: iq2020
+    name: Summer Timer
+    id: summer_timer_switch
+    icon: "mdi:sun-clock"
+    datapoint: 4
+
+fan:
+  - platform: iq2020
+    name: Jets 1
+    id: jets1
+    icon: "mdi:turbine"
+    datapoint: 0
+    speeds: 1
+
+climate:
+  - platform: iq2020
+    name: Temperature
+    celsius: false
+
+text_sensor:
+  - platform: iq2020
+    versionstr:
+      name: Version
+
+# Lights. Verified on a 2023 Limelight Beam: interior (points of light)
+# is datapoint 1/7, exterior lighting is datapoint 4/10. Color order
+# below is correct (no off-by-one), and intensity runs 0-3.
+select:
+  - platform: iq2020
+    name: Color Interior
+    id: lights1_color
+    datapoint: 1
+    options:
+      - Blue
+      - Cyan
+      - Green
+      - White
+      - Yellow
+      - Red
+      - Magenta
+      - Cycle
+  - platform: iq2020
+    name: Color Exterior
+    id: lights4_color
+    datapoint: 4
+    options:
+      - Blue
+      - Cyan
+      - Green
+      - White
+      - Yellow
+      - Red
+      - Magenta
+      - Cycle
+  - platform: iq2020
+    name: Color Cycle Speed
+    id: lights_cycle_speed
+    datapoint: 5
+
+number:
+  - platform: iq2020
+    id: lights1_intensity
+    name: Intensity Interior
+    datapoint: 7
+    maximum: 3
+  - platform: iq2020
+    id: lights4_intensity
+    name: Intensity Exterior
+    datapoint: 10
+    maximum: 3
+```
+
+</details>
+
 ## Hot Springs Limelight Flash 2018
 
 - Status: Works except that the light control colors are off by one (violet=blue, etc.) and wheel doesn't cycle, although the control panel flashes the light icon like it does when cycling normally.
