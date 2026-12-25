@@ -23,13 +23,13 @@ class ControlsSchemaTests(unittest.TestCase):
         return result
 
     def test_supported_datapoint_boundaries(self):
-        for platform, maximum in [('number', 10), ('switch', 10), ('select', 5), ('fan', 2), ('text', 1), ('button', 2)]:
+        for platform, maximum in [('number', 12), ('switch', 11), ('select', 5), ('fan', 2), ('text', 1), ('button', 2)]:
             for value in [0, maximum]:
                 with self.subTest(platform=platform, value=value):
                     self.schema(platform)(self.config(platform, value))
 
     def test_invalid_datapoints_fail_at_the_field(self):
-        for platform, maximum in [('number', 10), ('switch', 10), ('select', 5), ('fan', 2), ('text', 1), ('button', 2)]:
+        for platform, maximum in [('number', 12), ('switch', 11), ('select', 5), ('fan', 2), ('text', 1), ('button', 2)]:
             for value in [-1, maximum + 1, 999]:
                 with self.subTest(platform=platform, value=value):
                     with self.assertRaisesRegex(cv.Invalid, 'datapoint'):

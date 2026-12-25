@@ -1,6 +1,14 @@
 # Control and optional-platform validation
 
-Local validation date: November 13, 2026.
+## Refresh against upstream `9f83ba3`
+
+The refreshed branch retains upstream IQ retries, lighting cycle behavior and
+filter and economy controls. Physical salt requests and transmission echoes
+cannot confirm output. The regression suite covers mismatched reports, newer
+intent, no reply, Boost status and explicit module emulation. Run both the
+upstream control suite and the reconciliation suite using discovery below.
+
+The build and test counts below describe the original November 13, 2026 revision.
 
 An unchanged or value-less controller reply can incorrectly settle a newer request, while the shared retry counter can replenish itself or consume another control's attempts. A temperature ACK can also discard a newer target. This change separates requested and reported state, bounds retries per control, and uses actual temperature status to calculate the next queued delta.
 
@@ -14,7 +22,7 @@ An unchanged or value-less controller reply can incorrectly settle a newer reque
 
 Optional-platform fixes are included because they guard the same state-publication paths. Keeping these edits together makes this branch independently buildable, including configurations without fan, switch, climate or number entities. Maintained/dev source copies match; the archived legacy control implementation is unchanged.
 
-## Validation
+## Original validation
 
 - 24 native tests pass with AddressSanitizer and UndefinedBehaviorSanitizer; no expected failures or skips.
 - Four schema tests pass, with subcases for all six datapoint platforms, speed counts and optional version text.
@@ -35,14 +43,14 @@ Use Python 3.12 and install `requirements-test.txt`. Native tests also need Clan
 or GCC with address/undefined-behavior sanitizers.
 
 ```sh
-python -m unittest discover -s tests -p test_controls.py -v
-python tests/esphome/test_controls_schemas.py -v
+python -m unittest discover -s tests -v
+python -m unittest discover -s tests/esphome -v
 python tests/esphome/check.py --stage compile
 ```
 
 Generated credentials are dummy values. These commands never upload firmware.
 
-## Companion contribution compatibility
+## Original companion contribution compatibility
 
 The independent protocol, control/platform and metadata branches were merged in
 a temporary validation tree without conflicts. That combined tree passes all

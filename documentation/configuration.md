@@ -391,6 +391,17 @@ number:
     id: salt_power
     name: Salt System Power
     datapoint: 5
+  #jacuzzi filter cycles, length in minutes (0 to 360, steps of 30)
+  - platform: iq2020
+    name: Filter Cycle 1
+    id: filter_cycle_1
+    unit_of_measurement: min
+    datapoint: 11
+  - platform: iq2020
+    name: Filter Cycle 2
+    id: filter_cycle_2
+    unit_of_measurement: min
+    datapoint: 12
 
 text:
   #audio sensors 
@@ -434,6 +445,12 @@ switch:
     id: summer_timer_switch
     icon: "mdi:sun-clock"
     datapoint: 4
+  - platform: iq2020
+    # Economy / sleep mode, the moon and star on Hot Spot panels
+    name: Economy Mode
+    id: econ_switch
+    icon: "mdi:weather-night"
+    datapoint: 11
 
 fan:
   #jacuzzi jet control
@@ -630,11 +647,15 @@ text_sensor:
 
 ## Validated controls and optional platforms
 
-The platform datapoint ranges are: number 0–10, switch 0–10, select 0–5,
+The platform datapoint ranges are: number 0–12, switch 0–11, select 0–5,
 text 0–1, button 0–2, and fan **0–2** (Jets 1–3). Fans support one or two speeds.
 Fan datapoint 3 is rejected: the former arithmetic route aliases salt boost and
 is not a supported fourth-jet command. Configure only jets present on the spa;
 accepting a datapoint does not establish hardware support on every model.
+
+On supporting boards, numbers 11 and 12 set filter lengths in 30-minute steps
+from 0 to 360 minutes. Writing either requires a known companion length. Switch
+11 controls economy mode.
 
 Optional number `maximum` is a 1–5 brightness limit; 0 retains the default. Number requests must be
 finite integral values within the datapoint's range. Salt output accepts 0–10;
@@ -650,7 +671,12 @@ Inactive mode and the startup delay do not consume discovery attempts for querie
 that were never transmitted.
 
 `sensor.salt_power` is a read-only reported output level from salt-module replies.
-It now has its generated setter and does not require a number platform. To control
+Physical salt modules confirm output through a module reply or controller status.
+A controller request or a local echo cannot confirm output. The Boost binary
+sensor also follows module replies. In emulation mode the component itself
+applies requests for the emulated address.
+
+The read-only sensor does not require a number platform. To control
 output, use `number` datapoint 5. This level is not salt concentration or cartridge
 condition.
 
@@ -678,7 +704,7 @@ Each switch/absolute number/audio-source request receives three retries after it
 initial attempt, spaced by at least 200 ms. New user intent replaces that control's
 pending target and budget without consuming another control's budget. Expiry clears
 pending state; it does not claim success. Relative light retries require status
-feedback, are limited to three additional attempts, and expire after five seconds
+feedback. Stalled steps have a three-retry limit. Light requests expire after five seconds
 without settlement. No fresh status means no blind replay of light steps.
 
 Temperature deltas wait for actual status readback before a queued target is sent.

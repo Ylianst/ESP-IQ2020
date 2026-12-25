@@ -5,8 +5,11 @@
 #define USE_TEXT_SENSOR
 #define ESP_LOGD(...)
 #define ESP_LOGE(...)
+#define ESP_LOGW(...)
+unsigned long millis(){return 1000;}
 struct IQ2020Component {
   bool active_=false,version_polling_done=false,legacy_polling_=false;
+  unsigned long last_iq_poll=0, polling_rate_=65;
   std::string versionstr;
   int version_poll_count=0,got_iq_data=0;
   int *version_sensor_=nullptr,*iq_va_sensor_=nullptr,*iq_vb_sensor_=nullptr,*iq_vc_sensor_=nullptr,*iq_orp_sensor_=nullptr;

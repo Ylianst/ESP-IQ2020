@@ -38,3 +38,14 @@ logger:
   baud_rate: 0
   level: DEBUG
 ```
+
+## Freshwater IQ polling
+
+The `iq2020` and `iq2020-dev` components preserve polling attempts while `active: false`,
+including during the configured `delaystart`. Any Freshwater IQ sensor can
+enable polling; configuring chlorine alongside pH or ORP is not required.
+After three unanswered requests, it retries at the configured `polling_rate`
+interval (65 seconds by default) until a valid IQ response arrives, even if
+other spa traffic postpones general polling. General polling continues between
+retries. These changes address missed IQ initialization, but do not establish
+the cause of the complete RS485 failure reported with ESPHome 2026.11.

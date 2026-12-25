@@ -12,6 +12,11 @@
 #define USE_IQ2020_NUMBER
 #define USE_IQ2020_SELECT
 #define USE_IQ2020_FAN
+#define USE_BINARY_SENSOR
+struct BinarySensor {
+  int value=NOT_SET;
+  void publish_state(bool state) { value=state; }
+};
 unsigned long fake_millis=1000;
 unsigned long millis(){return fake_millis;}
 namespace esphome {
@@ -52,6 +57,14 @@ public:
   int number_pending[NUMBERCOUNT],number_state[NUMBERCOUNT],switch_pending[SWITCHCOUNT],switch_state[SWITCHCOUNT]{};
   int audio_module_address=0x33,salt_module_address=0x29,ace_status=0;
   int select_pending[SELECTCOUNT],select_state[SELECTCOUNT];
+  int lights_cycle_on[4]{}, lights_color_raw[4]{1,1,1,1}, lights_cycle_request[4]{}, lights_cycle_frozen[4]{};
+  unsigned long last_iq_poll=0, polling_rate_=65;
+  int got_iq_data=0, salt_power=3, salt_content=0;
+  bool freshwater_emulation_=false;
+  BinarySensor boost;
+  BinarySensor *salt_boost_sensor_=&boost, *connectionkit_sensor_=nullptr;
+  void setAudioButton(int) {}
+  void saltFrame(unsigned char *processingBuffer, int cmdlen);
   uint8_t number_retry[NUMBERCOUNT]{},switch_retry[SWITCHCOUNT]{},select_retry[SELECTCOUNT]{};
   unsigned long number_deadline[NUMBERCOUNT]{},select_deadline[SELECTCOUNT]{},temp_command_deadline_=0;
   unsigned long next_retry=0,next_poll=10000000,activate_at_=0,connectionKit=1,last_pin_check_time=0;
@@ -78,6 +91,47 @@ int main(int argc,char**argv){
   g_iq2020_main=&c; g_iq2020_number[NUMBER_SALT_POWER]=&n;
   c.number_state[NUMBER_SALT_POWER]=3; n.publish_state(3);
   if(mode=="zero") n.control(0);
+  else if(mode.rfind("salt_",0)==0) {
+    const bool ace=mode=="salt_ace" || mode=="salt_ace_emulated";
+    c.salt_module_address=ace ? 0x24 : 0x29;
+    c.ace_emulation_=mode=="salt_ace_emulated";
+    c.freshwater_emulation_=mode=="salt_emulated";
+    n.control(0);
+    unsigned char request[21]={0x1C,(unsigned char)c.salt_module_address,1,15,0x40,0x1E,1,0};
+    // Inspect a controller request or our own FreshWater transmission echoed on the bus.
+    c.saltFrame(ace ? request : c.stream.packets.front().data(),21);
+    if(mode=="salt_timeout") {
+      for(int i=0;i<5;i++){fake_millis+=201;c.loop();}
+    } else if(mode=="salt_match" || mode=="salt_different" || mode=="salt_invalid" || mode=="salt_newer") {
+      if(mode=="salt_newer") n.control(6);
+      unsigned char reply[21]={0x1C,1,0x29,15,0x80,0x1E,1,0};
+      if(mode=="salt_different") reply[7]=1;
+      if(mode=="salt_invalid") reply[7]=255;
+      c.saltFrame(reply,21);
+    }
+  }
+  else if(mode=="boost_ace" || mode=="boost_freshwater") {
+    const unsigned char module=mode=="boost_ace" ? 0x24 : 0x29;
+    unsigned char request[21]={0x1C,module,1,15,0x40,0x1E,1,255};
+    request[11]=1;
+    c.saltFrame(request,21);
+    if(c.boost.value!=NOT_SET) return 3;
+    unsigned char reply[21]={0x1C,1,module,15,0x80,0x1E,1,255};
+    reply[12]=module==0x24 ? 4 : 7;
+    c.saltFrame(reply,21);
+    if(c.boost.value!=1 || c.switch_state[SWITCH_SALT_BOOST]!=1) return 4;
+    reply[12]=0;
+    c.saltFrame(reply,21);
+    if(c.boost.value!=0 || c.switch_state[SWITCH_SALT_BOOST]!=0) return 5;
+  }
+  else if(mode=="filter_pair") {
+    c.setNumberState(NUMBER_FILTER2_LENGTH,30);
+    n.number_id=NUMBER_FILTER1_LENGTH;
+    n.control(360);
+    n.control(45);
+    n.number_id=NUMBER_FILTER2_LENGTH;
+    n.control(150);
+  }
   else if(mode=="normal") n.control(4);
   else if(mode=="retry") {n.control(4);for(int i=0;i<3;i++){fake_millis+=201;c.loop();}}
   else if(mode=="pending") {n.control(4);n.publish_state(4);c.setNumberState(NUMBER_SALT_POWER,3);}

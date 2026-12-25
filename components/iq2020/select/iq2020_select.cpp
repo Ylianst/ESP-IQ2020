@@ -63,7 +63,8 @@ namespace iq2020_select {
 		if (select_id >= SELECTCOUNT) return;
 		int index = value - 1;
 		if (select_id == SELECT_LIGHTS_CYCLE_SPEED) index = value;
-		else if (select_id != SELECT_AUDIO_SOURCE && value == 0) index = 7;
+		else if (select_id != SELECT_AUDIO_SOURCE &&
+		         (value == 0 || (value == LIGHTS_COLOR_CYCLE_OFF && this->traits.get_options().size() == 8))) index = 7;
 		const auto &options = this->traits.get_options();
 		if (index >= 0 && static_cast<size_t>(index) < options.size()) this->publish_state(options[index]);
 	}

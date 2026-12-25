@@ -162,8 +162,8 @@ void IQ2020Component::loop() {
 #ifdef USE_IQ2020_NUMBER
 		for (unsigned i = 0; i < NUMBERCOUNT; i++) {
 			if (number_pending[i] == NOT_SET) continue;
-			if (active_ && i >= NUMBER_LIGHTS1_INTENSITY && (int32_t)(now - number_deadline[i]) < 0) continue;
-			if (active_ && i < NUMBER_LIGHTS1_INTENSITY && number_retry[i] > 0) numberAction(i, number_pending[i], true);
+			if (active_ && i >= NUMBER_LIGHTS1_INTENSITY && i <= NUMBER_LIGHTS4_INTENSITY && (int32_t)(now - number_deadline[i]) < 0) continue;
+			if (active_ && (i < NUMBER_LIGHTS1_INTENSITY || i > NUMBER_LIGHTS4_INTENSITY) && number_retry[i] > 0) numberAction(i, number_pending[i], true);
 			else { number_pending[i] = NOT_SET; number_retry[i] = 0; setNumberState(i, number_state[i]); }
 		}
 #endif
@@ -193,7 +193,8 @@ void IQ2020Component::loop() {
 		}
 	}
 
-	if (next_poll < now) { next_poll = now + 5000; pollState(); }
+	bool iq_retry_due = active_ && (got_iq_data == 3) && ((now - last_iq_poll) >= (this->polling_rate_ * 1000UL));
+	if ((next_poll < now) || iq_retry_due) { next_poll = now + 5000; pollState(); }
 }
 
 void IQ2020Component::dump_config() {
@@ -355,7 +356,7 @@ void IQ2020Component::processRawIQ2020Data(unsigned char* data, int len) {
 	int processedData = 0;
 	while ((processedData = processIQ2020Command()) > 0) {
 		// Move the remaining data to the front of the buffer
-		if (processedData < processingBufferLen) { memcpy(processingBuffer, processingBuffer + processedData, processingBufferLen - processedData); }
+		if (processedData < processingBufferLen) { memmove(processingBuffer, processingBuffer + processedData, processingBufferLen - processedData); }
 		processingBufferLen -= processedData;
 	}
 }
@@ -514,13 +515,13 @@ int IQ2020Component::processIQ2020Command() {
 	if ((processingBuffer[2] == 0x37) && (processingBuffer[4] == 0x80) && (cmdlen == 36) && (processingBuffer[5] == 0x23) && (processingBuffer[6] == 0xD1)) {
 		// This is a status command from Freshwater IQ
 		if (got_iq_data < 5) { got_iq_data = 5; pollState(); }
-		int iq_va = readCounterEx(processingBuffer, 7);  // Unknown value, always zero
-		int iq_vb = readCounterEx(processingBuffer, 11); // Unknown value, always zero
+		int iq_va = readCounterEx(processingBuffer, 7);  // Unknown raw field; nonzero values have been reported
+		int iq_vb = readCounterEx(processingBuffer, 11); // Unknown raw field; nonzero values have been reported
 		int iq_vc = readCounterEx(processingBuffer, 15); // Unknown value
 		int iq_orp = readCounterEx(processingBuffer, 19); // ORP (Oxidation-Reduction Potential) in millivolts
 		int iq_ve = readCounterEx(processingBuffer, 23); // Chlorine level
 		int iq_vf = readCounterEx(processingBuffer, 27); // Ph Level
-		int iq_vg = readCounterEx(processingBuffer, 31); // Cartridge life countdown.
+		int iq_vg = readCounterEx(processingBuffer, 31); // IQ measuring-sensor remaining hours; separate from salt-generator age.
 
 #ifdef USE_SENSOR
 		if (this->iq_va_sensor_) this->iq_va_sensor_->publish_state((float)iq_va);
@@ -538,14 +539,13 @@ int IQ2020Component::processIQ2020Command() {
 		// This is a command from IQ2020 to the Salt System
 		//ESP_LOGD(TAG, "Salt REQ Data, len=%d, cmd=%02x%02x", cmdlen, processingBuffer[5], processingBuffer[6]);
 		salt_module_address = processingBuffer[1];
-#ifdef USE_IQ2020_NUMBER
-		if (processingBuffer[7] <= 10) { setNumberState(NUMBER_SALT_POWER, processingBuffer[7]); }
-#endif
-
+		// A request can be our own transmission echoed on the bus. Only an
+		// emulated module applies it here. Physical modules report separately.
 #ifdef USE_BINARY_SENSOR
-		if (this->salt_boost_sensor_) {
-			if (processingBuffer[11] == 1) { this->salt_boost_sensor_->publish_state(true); }
-			if (processingBuffer[11] == 2) { this->salt_boost_sensor_->publish_state(false); }
+		if (this->salt_boost_sensor_ && ((ace_emulation_ && processingBuffer[1] == 0x24) ||
+			(freshwater_emulation_ && processingBuffer[1] == 0x29))) {
+			if (processingBuffer[11] == 1) this->salt_boost_sensor_->publish_state(true);
+			if (processingBuffer[11] == 2) this->salt_boost_sensor_->publish_state(false);
 		}
 #endif
 
@@ -636,13 +636,12 @@ int IQ2020Component::processIQ2020Command() {
 			this->salt_error_code_sensor_->publish_state((float) salt_error_code);
 		}
 #endif
-		// Preserve legacy ACE boost bit behavior (0x24) and freshwater MF-based behavior (0x29).
-		if (salt_module_address == 0x24) {
-			setSwitchState(SWITCH_SALT_BOOST, (processingBuffer[12] & 0x04) != 0);
-		}
-		else {
-			setSwitchState(SWITCH_SALT_BOOST, processingBuffer[12] == 0x07);
-		}
+		const bool boosting = salt_module_address == 0x24
+			? (processingBuffer[12] & 0x04) != 0 : processingBuffer[12] == 0x07;
+		setSwitchState(SWITCH_SALT_BOOST, boosting);
+#ifdef USE_BINARY_SENSOR
+		if (this->salt_boost_sensor_) this->salt_boost_sensor_->publish_state(boosting);
+#endif
 #ifdef USE_TEXT_SENSOR
 		if (this->salt_module_status_sensor_) {
 			if ((processingBuffer[19] & 0x40) != 0) {
@@ -703,7 +702,7 @@ int IQ2020Component::processIQ2020Command() {
 
 		if ((cmdlen == 26) && (processingBuffer[5] == 0x1E) && (processingBuffer[6] == 0x03)) {
 			// Status of the Freshwater Salt System
-			if (salt_power != processingBuffer[7]) {
+			if (processingBuffer[7] <= 10) {
 				salt_power = processingBuffer[7];
 #ifdef USE_IQ2020_NUMBER
 				setNumberState(NUMBER_SALT_POWER, salt_power);
@@ -768,6 +767,19 @@ int IQ2020Component::processIQ2020Command() {
 			setSwitchState(SWITCH_SUMMERTIMER, (processingBuffer[7] & 1));
 		}
 
+		if ((cmdlen == 13) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x41)) {
+			// Filter settings reply, bit 0 of the flag byte is economy / sleep mode
+			setSwitchState(SWITCH_ECON, (processingBuffer[11] & 1));
+		}
+
+#ifdef USE_IQ2020_NUMBER
+		if ((cmdlen == 13) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x41)) {
+			// Filter cycle settings, includes the current F1 and F2 lengths in minutes
+			setNumberState(NUMBER_FILTER1_LENGTH, processingBuffer[7] + (processingBuffer[8] << 8));
+			setNumberState(NUMBER_FILTER2_LENGTH, processingBuffer[9] + (processingBuffer[10] << 8));
+		}
+#endif
+
 		// Confirmation that a Jets command was received which includes new state
 		if ((cmdlen == 9) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] >= 0x02) && (processingBuffer[6] <= 0x04)) {
 			setSwitchState(processingBuffer[6] + 3, processingBuffer[7]);
@@ -797,56 +809,89 @@ int IQ2020Component::processIQ2020Command() {
 #endif
 
 #ifdef USE_IQ2020_SELECT
-			// Fix the lights cycle speed if needed
-			if ((select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET) && active_) {
-				if (select_retry[SELECT_LIGHTS_CYCLE_SPEED] == 0) {
-					select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET;
-				} else {
-				select_retry[SELECT_LIGHTS_CYCLE_SPEED]--;
-				int changes = 0;
-				for (int i = 0; i < 4; i++) {
-					if (g_iq2020_select[i + 1] == NULL) continue;
-					int cycleColor = (g_iq2020_select[i + 1]->traits.get_options().size() == 8); // SELECT_LIGHTS1_COLOR
-					if (!cycleColor || (processingBuffer[20 + i] == 8)) { // If cycling is enabled for these lights, turn off or fix the speed if needed
-						// Check if we need to fix cycling speed
-						int c = processingBuffer[16 + i]; // This is the speed of the cycling, c = 0 for pause, c = 3 for fast
-						while (c != select_pending[SELECT_LIGHTS_CYCLE_SPEED]) {
-							if ((c < select_pending[SELECT_LIGHTS_CYCLE_SPEED])) {
-								//ESP_LOGD(TAG, "** MOVE CYCLE UP %d from %d to %d", i, c, select_pending[SELECT_LIGHTS_CYCLE_SPEED]);
-								unsigned char cmd[] = { 0x17, 0x02, (unsigned char)i, 0x07 };
-								sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Faster cycle
-								next_poll = ::millis() + 100;
-								changes++;
-								c++;
-							}
-							else if ((c > select_pending[SELECT_LIGHTS_CYCLE_SPEED])) {
-								//ESP_LOGD(TAG, "** MOVE CYCLE DOWN %d from %d to %d", i, c, select_pending[SELECT_LIGHTS_CYCLE_SPEED]);
-								unsigned char cmd[] = { 0x17, 0x02, (unsigned char)i, 0x06 };
-								sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Slower cycle
-								next_poll = ::millis() + 100;
-								changes++;
-								c--;
-							}
+			// Record the color cycle state of each light zone.
+			for (int i = 0; i < 4; i++) {
+				// Drop cycle intent when its owning speed or color request has expired.
+				if (select_pending[SELECT_LIGHTS1_COLOR + i] == NOT_SET &&
+					select_pending[SELECT_LIGHTS_CYCLE_SPEED] == NOT_SET) lights_cycle_request[i] = 0;
+				int on = (processingBuffer[12 + i] != 0);
+				int raw = processingBuffer[20 + i];
+				// Stopping a running cycle freezes whatever color is showing, while the color byte keeps the
+				// cycle's base color. Remember that until a color is selected again.
+				if (lights_cycle_on[i] && !on) { lights_cycle_frozen[i] = 1; }
+				else if (on || ((raw >= 1) && (raw <= 7) && (raw != lights_color_raw[i]))) { lights_cycle_frozen[i] = 0; }
+				lights_cycle_on[i] = on;
+				lights_cycle_speed[i] = processingBuffer[16 + i];
+				lights_color_raw[i] = raw;
+			}
+
+			// A cycle speed above "Off" with no cycle running starts the cycle on the first configured light zone.
+			if ((select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET) && (select_pending[SELECT_LIGHTS_CYCLE_SPEED] > 0)) {
+				int running = 0;
+				for (int i = 0; i < 4; i++) { if (lights_cycle_on[i] || (lights_cycle_request[i] != 0)) running = 1; }
+				if (!running) {
+					for (int i = 0; i < 4; i++) {
+						if ((g_iq2020_select[i + 1] != NULL) && (g_iq2020_select[i + 1]->traits.get_options().size() >= 8)) {
+							lights_cycle_request[i] = 1;
+							break;
 						}
 					}
 				}
-				// If no changes where made, we are done.
-				if (changes == 0) { select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET; }
+			}
+
+			// Move each light zone's cycle toward its target speed, one step per status update.
+			// Speed 0 stops the cycle and holds the current color. Some controllers ignore the
+			// "cycle" color command (0x08) and only start the cycle with the "faster" command (0x07).
+			{
+				int changes = 0;
+				int target = (select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET) ? select_pending[SELECT_LIGHTS_CYCLE_SPEED] : select_state[SELECT_LIGHTS_CYCLE_SPEED];
+				if ((target == NOT_SET) || (target < 0) || (target > 3)) target = 2;
+				for (int i = 0; i < 4; i++) {
+					int want;
+					if (lights_cycle_request[i] == 1) { want = (target > 0) ? target : 2; }
+					else if (lights_cycle_request[i] == -1) { want = 0; }
+					else if (lights_cycle_on[i] && (select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET)) { want = target; }
+					else continue;
+					int current = lights_cycle_on[i] ? lights_cycle_speed[i] : 0;
+					if (current == want) { lights_cycle_request[i] = 0; continue; }
+					const int owner = select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET
+						? SELECT_LIGHTS_CYCLE_SPEED : SELECT_LIGHTS1_COLOR + i;
+					if (!active_ || (int32_t)(::millis() - select_deadline[owner]) >= 0 || select_retry[owner] == 0) {
+						lights_cycle_request[i] = 0;
+						if (owner != SELECT_LIGHTS_CYCLE_SPEED) select_pending[owner] = NOT_SET;
+						continue;
+					}
+					if (owner != SELECT_LIGHTS_CYCLE_SPEED) select_retry[owner]--;
+					unsigned char cmd[] = { 0x17, 0x02, (unsigned char)i, (unsigned char)((current < want) ? 0x07 : 0x06) };
+					sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Faster (0x07) or slower (0x06) cycle
+					next_poll = ::millis() + 300;
+					changes++;
+				}
+				if (select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET) {
+					if (changes == 0) select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET;
+					else select_retry[SELECT_LIGHTS_CYCLE_SPEED]--; // One round across all zones.
 				}
 			}
 
-			if (select_pending[SELECT_LIGHTS_CYCLE_SPEED] == NOT_SET) {
-				// Figure out the current cycling speed
-				// Finish with i = 0 since that is the main control
+			// Cycle requests use the reported speed as their target; do not replace it with an intermediate speed.
+			bool cycle_pending = false;
+			for (int i = 0; i < 4; i++) { if (lights_cycle_request[i] != 0) { cycle_pending = true; } }
+			if ((select_pending[SELECT_LIGHTS_CYCLE_SPEED] == NOT_SET) && !cycle_pending) {
+				// Report the cycle speed of the first light zone with a running cycle, 0 if none.
 				int speed = 0;
-				for (int i = 3; i >= 0; i--) {
-					if (processingBuffer[12 + i] != 0) { speed = processingBuffer[16 + i]; }
-				}
+				for (int i = 3; i >= 0; i--) { if (lights_cycle_on[i]) { speed = lights_cycle_speed[i]; } }
 				setSelectState(SELECT_LIGHTS_CYCLE_SPEED, speed);
 			}
 
 			for (int i = SELECT_LIGHTS1_COLOR; i <= SELECT_LIGHTS4_COLOR; i++) {
-				setSelectState(i, processingBuffer[19 + i]);
+				int zone = i - 1;
+				int raw = lights_color_raw[zone];
+				// 8 = cycle running, 1-7 = solid color, LIGHTS_COLOR_CYCLE_OFF = cycle stopped on the cycle (8) or cycle off (0) slot.
+				int val = lights_cycle_on[zone] ? 8 : (((raw == 0) || (raw == 8) || lights_cycle_frozen[zone]) ? LIGHTS_COLOR_CYCLE_OFF : raw);
+				if (lights_cycle_request[zone] != 0 || raw > 8) continue;
+				// A multi-step color change can span six slots. Only stalled steps cost a retry.
+				if (select_state[i] != val) select_retry[i] = SWITCH_RETRY_COUNT;
+				setSelectState(i, val);
 				if (select_pending[i] != NOT_SET) selectAction(i, select_pending[i], true);
 			}
 #endif
@@ -990,6 +1035,15 @@ int IQ2020Component::processIQ2020Command() {
 				ESP_LOGD(TAG, "Changed Current Temp: %.1f, Target Temp: %.1f, Action: %d", current_temp, target_temp, temp_action);
 			}
 
+			if (cmdlen == 140) {
+				// Economy and filter controls do not depend on numeric sensors being configured.
+				setSwitchState(SWITCH_ECON, (processingBuffer[127] & 1));
+#ifdef USE_IQ2020_NUMBER
+				setNumberState(NUMBER_FILTER1_LENGTH, processingBuffer[123] + (processingBuffer[124] << 8));
+				setNumberState(NUMBER_FILTER2_LENGTH, processingBuffer[125] + (processingBuffer[126] << 8));
+#endif
+			}
+
 #ifdef USE_SENSOR
 			// Temperature sensors
 			if (temp_celsius) {
@@ -1075,7 +1129,7 @@ int IQ2020Component::processIQ2020Command() {
 				}
 #endif
 
-				// Calculate and publish Unix timestamp (64-bit)
+				// Numeric sensors use float32; Unix epochs have coarse precision. Prefer rtc_datetime for seconds.
 #ifdef USE_SENSOR
 				if (this->rtc_timestamp_sensor_) {
 					// Unix timestamp calculation using 64-bit time_t
@@ -1089,8 +1143,8 @@ int IQ2020Component::processIQ2020Command() {
 					timeinfo.tm_sec = seconds;
 					timeinfo.tm_isdst = -1;          // Let mktime determine DST
 					time_t timestamp = mktime(&timeinfo);
-					// Cast to double to preserve full 64-bit precision
-					this->rtc_timestamp_sensor_->publish_state((double)timestamp);
+					// publish_state accepts float; a double cast cannot recover precision.
+					this->rtc_timestamp_sensor_->publish_state(static_cast<float>(timestamp));
 				}
 #endif
 			}
@@ -1105,6 +1159,7 @@ int IQ2020Component::processIQ2020Command() {
 			if (processingBuffer[16] == 0x05) logo_lights = 5; // Power and ready flash
 			if ((processingBuffer[16] & 0x20) == 0x20) logo_lights = 6; // Power & ready alternate
 			if ((processingBuffer[16] & 0x1C) == 0x10) logo_lights = 7; // Power & ready salt error
+			if (processingBuffer[16] == 0x16) logo_lights = 8; // Salt system reminder
 			if (this->logo_lights_sensor_) this->logo_lights_sensor_->publish_state(logo_lights);
 			if (this->logo_lights_raw_sensor_) this->logo_lights_raw_sensor_->publish_state((float)processingBuffer[16]);
 #endif
@@ -1194,6 +1249,12 @@ void IQ2020Component::switchAction(unsigned int switchid, int state, bool retry)
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
 		break;
 	}
+	case SWITCH_ECON: { // Economy / sleep mode, flag bit 6 = write bit 0, filter lengths untouched (bit 7 clear)
+		switch_pending[SWITCH_ECON] = state;
+		unsigned char cmd[] = { 0x02, 0x41, 0x00, 0x00, 0x00, 0x00, (state != 0) ? (unsigned char)0x41 : (unsigned char)0x40 };
+		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
+		break;
+	}
 	case SWITCH_JETS1: // CMD 0x02 (Tested)
 	case SWITCH_JETS2: // CMD 0x03 (Tested)
 	case SWITCH_JETS3: // CMD 0x04 (I never testing this, but I assume this is the correct command)
@@ -1234,12 +1295,6 @@ void IQ2020Component::switchAction(unsigned int switchid, int state, bool retry)
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
 		break;
 	}
-	case SWITCH_ACTIVE: // Active Mode
-	{
-		active_ = state;
-		setSwitchState(SWITCH_ACTIVE, state);
-		break;
-	}
 	default: { return; }
 	}
 	// If the command does not get confirmed, setup to try again
@@ -1250,11 +1305,11 @@ void IQ2020Component::switchAction(unsigned int switchid, int state, bool retry)
 void IQ2020Component::selectAction(unsigned int selectid, int state, bool retry) {
 	if (selectid >= SELECTCOUNT || !active_) return;
 	const int minimum = selectid == SELECT_LIGHTS_CYCLE_SPEED ? 0 : 1;
-	const int maximum = selectid == SELECT_AUDIO_SOURCE ? 4 : (selectid == SELECT_LIGHTS_CYCLE_SPEED ? 3 : 8);
+	const int maximum = selectid == SELECT_AUDIO_SOURCE ? 4 : (selectid == SELECT_LIGHTS_CYCLE_SPEED ? 3 : LIGHTS_COLOR_CYCLE_OFF);
 	if (state < minimum || state > maximum) return;
 	if (selectid >= SELECT_LIGHTS1_COLOR && selectid <= SELECT_LIGHTS4_COLOR && select_state[selectid] == NOT_SET) return;
 	if (retry) {
-		if (select_retry[selectid] == 0) { select_pending[selectid] = NOT_SET; return; }
+		if (select_retry[selectid] == 0 || (selectid != SELECT_AUDIO_SOURCE && (int32_t)(::millis() - select_deadline[selectid]) >= 0)) { select_pending[selectid] = NOT_SET; return; }
 		select_retry[selectid]--;
 	} else {
 		select_retry[selectid] = SWITCH_RETRY_COUNT;
@@ -1272,6 +1327,12 @@ void IQ2020Component::selectAction(unsigned int selectid, int state, bool retry)
 	case SELECT_LIGHTS_CYCLE_SPEED: // Lights cycle speed
 	{
 		select_pending[selectid] = state;
+		if (state == 0) {
+			for (int i = 0; i < 4; i++) {
+				if (lights_cycle_on[i] || (lights_cycle_request[i] == 1)) { lights_cycle_request[i] = -1; }
+				if (select_pending[SELECT_LIGHTS1_COLOR + i] == 8) { select_pending[SELECT_LIGHTS1_COLOR + i] = NOT_SET; }
+			}
+		}
 		next_poll = ::millis() + 100;
 		return;
 	}
@@ -1280,37 +1341,45 @@ void IQ2020Component::selectAction(unsigned int selectid, int state, bool retry)
 	case SELECT_LIGHTS3_COLOR:
 	case SELECT_LIGHTS4_COLOR:
 	{
-		// We have to move forward or back to get to the right color
 		if (select_state[selectid] == NOT_SET) return;
+		int zone = selectid - 1;
 		select_pending[selectid] = state;
-		int current = select_state[selectid];
-		int cmdsent = 0;
-		while (current != state) {
-			if ((state == 8) && (current < 8)) {
-				//ESP_LOGD(TAG, "** MOVE TO CYCLE %d", selectid);
-				unsigned char cmd[] = { 0x17, 0x02, (unsigned char)(selectid - 1), 0x08 };
-				sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Enable cycle state
-				cmdsent = 1;
-				current = state;
-				// If the cycle speed if off, change it to normal
-				if (!retry && select_state[SELECT_LIGHTS_CYCLE_SPEED] == 0) { selectAction(SELECT_LIGHTS_CYCLE_SPEED, 2); }
+		if (state == 8) {
+			if (select_pending[SELECT_LIGHTS_CYCLE_SPEED] == 0) { select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET; }
+			// Start the color cycle. Send the "cycle" command for controllers that support it; the
+			// status handler then uses "faster" (0x07) if the cycle has not started.
+			if (!lights_cycle_on[zone] && (lights_color_raw[zone] != 8)) {
+				unsigned char cmd[] = { 0x17, 0x02, (unsigned char)zone, 0x08 };
+				sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Cycle
 			}
-			else if (current > state) {
-				//ESP_LOGD(TAG, "** MOVE DOWN %d from %d to %d", selectid, current, select_pending[selectid]);
-				unsigned char cmd[] = { 0x17, 0x02, (unsigned char)(selectid - 1), 0x04 };
-				sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Previous color
-				cmdsent = 1;
-				current--;
-			}
-			else if (current < state) {
-				//ESP_LOGD(TAG, "** MOVE UP %d from %d to %d", selectid, current, select_pending[selectid]);
-				unsigned char cmd[] = { 0x17, 0x02, (unsigned char)(selectid - 1), 0x05 };
-				sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Next color
-				cmdsent = 1;
-				current++;
-			}
+			lights_cycle_request[zone] = 1;
+			next_poll = ::millis() + 300;
+			return;
 		}
-		if (cmdsent == 1) { next_poll = ::millis() + 100; }
+		if (state == LIGHTS_COLOR_CYCLE_OFF) {
+			// Stop the color cycle and hold the current color.
+			lights_cycle_request[zone] = lights_cycle_on[zone] ? -1 : 0;
+			next_poll = ::millis() + 100;
+			return;
+		}
+		// Solid color: cancel any queued cycle start, then stop a running cycle first.
+		lights_cycle_request[zone] = 0;
+		if (lights_cycle_on[zone]) { lights_cycle_request[zone] = -1; next_poll = ::millis() + 100; return; }
+		int current = lights_color_raw[zone];
+		if ((current == state) && !lights_cycle_frozen[zone]) { select_pending[selectid] = NOT_SET; return; }
+		// A frozen cycle shows another color than the color byte: step away from it, the next update steps back.
+		lights_cycle_frozen[zone] = 0;
+		if (current == state) {
+			unsigned char cmd[] = { 0x17, 0x02, (unsigned char)zone, (unsigned char)((state < 7) ? 0x05 : 0x04) };
+			sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Next or previous color
+			next_poll = ::millis() + 300;
+			return;
+		}
+		// Next/previous (0x05/0x04) step through colors 1-7. From the cycle slot (8) step back, from the cycle off slot (0) step forward.
+		unsigned char dir = (current == 0) ? 0x05 : ((current == 8) ? 0x04 : ((current > state) ? 0x04 : 0x05));
+		unsigned char cmd[] = { 0x17, 0x02, (unsigned char)zone, dir };
+		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Previous or next color
+		next_poll = ::millis() + 300;
 		return; // Don't do the normal retry logic.
 	}
 	}
@@ -1328,13 +1397,15 @@ bool validNumberValue(unsigned numberid, int value) {
 	else if (numberid == NUMBER_AUDIO_SUBWOOFER) maximum = 11;
 	else if (numberid == NUMBER_SALT_POWER) maximum = 10;
 	else if (numberid == NUMBER_SALT_STATUS) maximum = 7;
+	else if (numberid == NUMBER_FILTER1_LENGTH || numberid == NUMBER_FILTER2_LENGTH)
+		return value >= 0 && value <= 360 && value % 30 == 0;
 	return value >= minimum && value <= maximum;
 }
 
 void IQ2020Component::numberAction(unsigned int numberid, int value, bool retry) {
 	if (numberid >= NUMBERCOUNT || !active_) return;
 	if (!validNumberValue(numberid, value)) return;
-	if (numberid >= NUMBER_LIGHTS1_INTENSITY && number_state[numberid] == NOT_SET) return;
+	if (numberid >= NUMBER_LIGHTS1_INTENSITY && numberid <= NUMBER_LIGHTS4_INTENSITY && number_state[numberid] == NOT_SET) return;
 	if (retry) {
 		if (number_retry[numberid] == 0) { number_pending[numberid] = NOT_SET; return; }
 		number_retry[numberid]--;
@@ -1405,6 +1476,19 @@ void IQ2020Component::numberAction(unsigned int numberid, int value, bool retry)
 		ace_status = value;
 		setNumberState(numberid, value);
 		return;
+	}
+	case NUMBER_FILTER1_LENGTH:
+	case NUMBER_FILTER2_LENGTH:
+	{
+		// Both lengths are written together, so the other one must be known first
+		int other = (numberid == NUMBER_FILTER1_LENGTH) ? NUMBER_FILTER2_LENGTH : NUMBER_FILTER1_LENGTH;
+		int other_value = (number_pending[other] != NOT_SET) ? number_pending[other] : number_state[other];
+		if (other_value == NOT_SET) { number_pending[numberid] = NOT_SET; return; }
+		int f1 = (numberid == NUMBER_FILTER1_LENGTH) ? value : other_value;
+		int f2 = (numberid == NUMBER_FILTER2_LENGTH) ? value : other_value;
+		unsigned char cmd[] = { 0x02, 0x41, (unsigned char)(f1 & 0xFF), (unsigned char)(f1 >> 8), (unsigned char)(f2 & 0xFF), (unsigned char)(f2 >> 8), 0x80 };
+		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Set filter cycle lengths
+		break;
 	}
 	case NUMBER_LIGHTS1_INTENSITY:
 	case NUMBER_LIGHTS2_INTENSITY:
@@ -1504,7 +1588,7 @@ void IQ2020Component::reconcileTemperature() {
 }
 
 // Update the state of a switch or jet from the hot tub.
-// If you set state to NOT_SET, that indicates that whatever state we wanted to go to, we got a confirmation.
+// A value-less ACK only schedules a poll.
 void IQ2020Component::setSwitchState(unsigned int switchid, int state) {
 	if (switchid >= SWITCHCOUNT) return;
 	if (state == NOT_SET) {
@@ -1529,7 +1613,7 @@ void IQ2020Component::setSwitchState(unsigned int switchid, int state) {
 }
 
 // Update the state of a selector
-// If you set state to NOT_SET, that indicates that whatever state we wanted to go to, we got a confirmation.
+// A value-less ACK only schedules a poll.
 #ifdef USE_IQ2020_SELECT
 void IQ2020Component::setSelectState(unsigned int selectid, int state) {
 	if (selectid >= SELECTCOUNT) return;
@@ -1538,7 +1622,7 @@ void IQ2020Component::setSelectState(unsigned int selectid, int state) {
 		next_poll = ::millis() + 100;
 		return;
 	}
-	const int maximum = selectid == SELECT_AUDIO_SOURCE ? 4 : (selectid == SELECT_LIGHTS_CYCLE_SPEED ? 3 : 8);
+	const int maximum = selectid == SELECT_AUDIO_SOURCE ? 4 : (selectid == SELECT_LIGHTS_CYCLE_SPEED ? 3 : LIGHTS_COLOR_CYCLE_OFF);
 	if (state < (selectid == SELECT_AUDIO_SOURCE ? 1 : 0) || state > maximum) return;
 	select_state[selectid] = state;
 	if (select_pending[selectid] == state) {
@@ -1550,7 +1634,7 @@ void IQ2020Component::setSelectState(unsigned int selectid, int state) {
 #endif
 
 // Update the state of a number
-// If you set state to NOT_SET, that indicates that whatever state we wanted to go to, we got a confirmation.
+// A value-less ACK only schedules a poll.
 #ifdef USE_IQ2020_NUMBER
 void IQ2020Component::setNumberState(unsigned int numberid, int value) {
 	if (numberid >= NUMBERCOUNT) return;
@@ -1592,8 +1676,8 @@ void IQ2020Component::setCoolzoneMode(int mode) {
 }
 
 void IQ2020Component::pollState() {
-	// Startup delay/passive mode must not consume attempts for unsent queries.
 	if (!active_) return;
+
 	// If we don't have the version string, fetch it now.
 	if (versionstr.empty() && !version_polling_done) {
 #ifdef USE_TEXT_SENSOR
@@ -1630,10 +1714,15 @@ void IQ2020Component::pollState() {
 	}
 #endif
 
-	#ifdef USE_SENSOR
-	if ((got_iq_data < 3) && (iq_va_sensor_ || iq_vb_sensor_ || iq_vc_sensor_ || iq_orp_sensor_ || iq_chlorine_sensor_ || iq_ph_sensor_ || iq_hoursleft_sensor_)) {
+#ifdef USE_SENSOR
+	if ((got_iq_data < 5) &&
+		(this->iq_va_sensor_ || this->iq_vb_sensor_ || this->iq_vc_sensor_ || this->iq_orp_sensor_ ||
+		 this->iq_chlorine_sensor_ || this->iq_ph_sensor_ || this->iq_hoursleft_sensor_) &&
+		((got_iq_data < 3) || ((::millis() - last_iq_poll) >= (this->polling_rate_ * 1000UL)))) {
+		if (got_iq_data == 3) { ESP_LOGW(TAG, "Freshwater IQ not responding, retrying"); }
 		ESP_LOGD(TAG, "Poll Freshwater IQ");
-		got_iq_data++;
+		if (got_iq_data < 3) { got_iq_data++; }
+		last_iq_poll = ::millis();
 		// Get Freshwater IQ status. No command can be sent after this one since this module will
 		// respond right away even of more data is being sent.
 		unsigned char cmd[] = { 0x23, 0xD1, 0x00 };

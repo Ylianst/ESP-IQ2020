@@ -51,14 +51,20 @@ namespace iq2020_number {
 			this->traits.set_min_value(0);
 			this->traits.set_max_value(maximum ? maximum : 5);
 			break;
+		case NUMBER_FILTER1_LENGTH:
+		case NUMBER_FILTER2_LENGTH:
+			this->traits.set_min_value(0);
+			this->traits.set_max_value(360);
+			this->traits.set_step(30);
+			break;
 		}
 	}
 
 	void IQ2020Number::control(float value) {
 		ESP_LOGD(TAG, "Number:%d write value: %.1f", number_id, value);
 		if ((number_id >= NUMBERCOUNT) || !std::isfinite(value)) return;
-		if ((maximum != 0) && (value > maximum)) { value = maximum; }
-		if ((value != std::round(value)) || (value < -5) || (value > 100)) return;
+		if (number_id >= NUMBER_LIGHTS1_INTENSITY && number_id <= NUMBER_LIGHTS4_INTENSITY && maximum && value > maximum) { value = maximum; }
+		if ((value != std::round(value)) || (value < -5) || (value > 360)) return;
 		if (g_iq2020_main != NULL) { g_iq2020_main->numberAction(number_id, value); }
 	}
 
