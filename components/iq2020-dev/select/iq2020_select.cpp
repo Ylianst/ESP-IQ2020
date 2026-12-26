@@ -38,7 +38,7 @@ namespace iq2020_select {
 
 	void IQ2020Select::control(const std::string &value) {
 		ESP_LOGD(TAG, "Select:%d control state: %s", select_id, value.c_str());
-		this->publish_state(value);
+		if (select_id != SELECT_AUDIO_SOURCE) this->publish_state(value);
 		if (g_iq2020_main == NULL) return;
 		if (select_id == SELECT_AUDIO_SOURCE) {
 			// Audio source: iPOD = 1, TV = 2, Aux = 3, Bluetooth = 4
@@ -66,7 +66,7 @@ namespace iq2020_select {
 			if (value == 2) { this->publish_state("TV"); }
 			if (value == 3) { this->publish_state("Aux"); }
 			if (value == 4) { this->publish_state("Bluetooth"); }
-		} if (select_id == SELECT_LIGHTS_CYCLE_SPEED) {
+		} else if (select_id == SELECT_LIGHTS_CYCLE_SPEED) {
 			if (this->traits.get_options().size() > value) {
 				this->publish_state(this->traits.get_options()[value]);
 			}

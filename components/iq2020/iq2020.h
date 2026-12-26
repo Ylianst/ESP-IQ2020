@@ -346,6 +346,13 @@ protected:
 	int version_poll_count = 0;     // Number of version poll attempts made
 	bool version_polling_done = false; // Stop gating polling on the version string (got it, gave up, or not configured)
 	int got_audio_data = 0;
+#ifdef USE_IQ2020_SELECT
+	int8_t pending_audio_source_ = NOT_SET;
+	uint8_t audio_reads_left_ = 0;
+	uint32_t audio_read_at_ = 0;
+	uint32_t audio_deadline_ = 0;
+	void onAudioSource(int source);
+#endif
 	int got_iq_data = 0;
 	unsigned long last_iq_poll = 0;
 	bool temp_celsius = false;

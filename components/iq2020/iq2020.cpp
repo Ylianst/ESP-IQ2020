@@ -182,6 +182,24 @@ void IQ2020Component::loop() {
 	}
 
 	bool iq_retry_due = active_ && (got_iq_data == 3) && ((now - last_iq_poll) >= (this->polling_rate_ * 1000UL));
+#ifdef USE_IQ2020_SELECT
+	// General status omits the source. Query audio status without replaying the write.
+	if (pending_audio_source_ != NOT_SET) {
+		if (!active_ || (int32_t)(now - audio_deadline_) >= 0) {
+			pending_audio_source_ = NOT_SET;
+		} else if (!iq_retry_due && audio_reads_left_ && (int32_t)(now - audio_read_at_) >= 0) {
+			// Leave room for responses to pin-triggered polls and FreshWater IQ.
+			if (trigger_poll_pin_ && (uint32_t)(now - last_pin_check_time) < 100) return;
+			if (got_iq_data > 0 && got_iq_data <= 3 && (uint32_t)(now - last_iq_poll) < 1000) return;
+			unsigned char cmd[] = { 0x19, 0x01 };
+			sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
+			audio_reads_left_--;
+			audio_read_at_ = now + 1000;
+			if ((int32_t)(next_poll - now) < 100) next_poll = now + 100;
+			return;
+		}
+	}
+#endif
 	if ((next_poll < now) || iq_retry_due) { next_poll = now + 5000; pollState(); }
 }
 
@@ -410,7 +428,7 @@ int IQ2020Component::processIQ2020Command() {
 			}
 			else if ((processingBuffer[6] == 0x03) && (cmdlen == 9)) { // Audio source
 #ifdef USE_IQ2020_SELECT
-				setSelectState(SELECT_AUDIO_SOURCE, processingBuffer[7]);
+				onAudioSource(processingBuffer[7]);
 #endif
 			}
 			else if ((processingBuffer[6] == 0x00) && (cmdlen == 14)) { // Audio settings
@@ -658,11 +676,8 @@ int IQ2020Component::processIQ2020Command() {
 		}
 
 		if ((cmdlen == 9) && (processingBuffer[5] == 0x19) && (processingBuffer[6] == 0x00) && (processingBuffer[7] == 0x06)) {
-			// Confirmation that the audio command was received
+			// The ACK carries no source value. Wait for controller feedback.
 			setSwitchState(SWITCH_AUDIO_POWER, NOT_SET);
-#ifdef USE_IQ2020_SELECT
-			setSelectState(SELECT_AUDIO_SOURCE, NOT_SET);
-#endif
 		}
 
 		if ((cmdlen == 19) && (processingBuffer[5] == 0x19) && (processingBuffer[6] == 0x01)) {
@@ -671,7 +686,7 @@ int IQ2020Component::processIQ2020Command() {
 			// Status of audio module
 			setSwitchState(SWITCH_AUDIO_POWER, processingBuffer[7]); // Audio Power Status
 #ifdef USE_IQ2020_SELECT
-			setSelectState(SELECT_AUDIO_SOURCE, processingBuffer[14]); // Audio Source
+			onAudioSource(processingBuffer[14]);
 #endif
 #ifdef USE_IQ2020_NUMBER
 			if (audio_module_address == 0x33) { // 0x33
@@ -1316,15 +1331,26 @@ void IQ2020Component::switchAction(unsigned int switchid, int state) {
 }
 
 #ifdef USE_IQ2020_SELECT
+void IQ2020Component::onAudioSource(int source) {
+	if (source < 1 || source > 4) return;
+	if (source == pending_audio_source_) pending_audio_source_ = NOT_SET;
+	setSelectState(SELECT_AUDIO_SOURCE, source);
+}
+
 void IQ2020Component::selectAction(unsigned int selectid, int state) {
 	ESP_LOGD(TAG, "selectAction, selectid = %d, state = %d", selectid, state);
 	switch (selectid) {
 	case SELECT_AUDIO_SOURCE: // Audio Source
 	{
-		select_pending[SELECT_AUDIO_SOURCE] = state;
+		if (!active_ || state < 1 || state > 4) return;
+		uint32_t now = ::millis();
+		pending_audio_source_ = state;
+		audio_reads_left_ = 3;
+		audio_read_at_ = now + 100;
+		audio_deadline_ = now + 5000;
 		unsigned char cmd[] = { 0x19, 0x00, 0x03, (unsigned char)state, 0x00 };
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Change audio source
-		break;
+		return;
 	}
 	case SELECT_LIGHTS_CYCLE_SPEED: // Lights cycle speed
 	{
@@ -1663,8 +1689,9 @@ void IQ2020Component::pollState() {
 	}
 
 #ifdef USE_IQ2020_SELECT
-	// If we don't have the audio status, fetch it now.
-	if ((got_audio_data < 3) && (select_state[SELECT_AUDIO_SOURCE] == NOT_SET || switch_state[SWITCH_AUDIO_POWER] == NOT_SET)) {
+	// A pending source change already has its own status queries.
+	if (got_audio_data < 3 && pending_audio_source_ == NOT_SET &&
+		(select_state[SELECT_AUDIO_SOURCE] == NOT_SET || switch_state[SWITCH_AUDIO_POWER] == NOT_SET)) {
 		ESP_LOGD(TAG, "Poll Audio");
 		got_audio_data++;
 		unsigned char cmd[] = { 0x19, 0x01 };
