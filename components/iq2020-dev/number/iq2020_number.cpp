@@ -62,8 +62,11 @@ namespace iq2020_number {
 
 	void IQ2020Number::control(float value) {
 		ESP_LOGD(TAG, "Number:%d write value: %.1f", number_id, value);
-		if ((maximum != 0) && (value > maximum)) { value = maximum; }
-		this->publish_state(value);
+		if ((number_id >= NUMBERCOUNT) || !std::isfinite(value)) return;
+		if ((value != std::round(value)) || (value < -5) || (value > 360)) return;
+		// Validate before applying a cap so an invalid write cannot become a valid command.
+		if (!validNumberValue(number_id, static_cast<int>(value))) return;
+		if (maximum > 0 && value > maximum) value = maximum;
 		if (g_iq2020_main != NULL) { g_iq2020_main->numberAction(number_id, value); }
 	}
 

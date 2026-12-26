@@ -217,6 +217,7 @@ button:
     # Can be used to leave service mode.
     name: Reboot Controller
     entity_category: config
+    disabled_by_default: true
     datapoint: 3
     
 binary_sensor:    
@@ -650,3 +651,98 @@ text_sensor:
 ![image](https://github.com/Ylianst/ESP-IQ2020/assets/1319013/c5b25972-1409-4477-964a-1dc21645407e)
 
 ![image](https://github.com/Ylianst/ESP-IQ2020/assets/1319013/1561b409-8329-48f7-a581-f6841265b1d5)
+
+## Validated controls and optional platforms
+
+The platform datapoint ranges are: number 0–12, switch 0–11, select 0–5,
+text 0–1, button 0–3, and fan **0–2** (Jets 1–3). Fans support one or two speeds.
+Fan datapoint 3 is rejected: the former arithmetic route aliases salt boost and
+is not a supported fourth-jet command. Configure only jets present on the spa;
+accepting a datapoint does not establish hardware support on every model.
+
+Button datapoint 3 sends the IQ2020 system reset command once. It restarts the
+spa controller, while ESPHome continues running. Omit this optional button
+unless you need it. The example keeps the entity disabled in Home Assistant
+until you enable it manually. Passive mode prevents transmission.
+
+On supporting boards, numbers 11 and 12 set filter lengths in 30-minute steps
+from 0 to 360 minutes. Writing either requires a known companion length. Switch
+11 controls economy mode.
+
+The optional `maximum` on a number caps writes to that control. Omit it or set
+it to 0 to use the native range. A Salt Power request of 8 with `maximum: 5`
+sends 5. A request of 0 still sends 0. The cap also applies to audio, lighting
+and filter controls. Filter caps must be multiples of 30 minutes. The driver
+rejects fractional or out-of-range requests before applying a cap. A cap
+does not change the value reported by the controller.
+
+Salt Power (datapoint 5) accepts 0–10. The separate ACE Status control
+(datapoint 6) accepts 0–7. The driver sends zero through the FreshWater
+or legacy ACE route according to the observed module. Both routes have packet tests. A [live test on a Hot Spring Aria](https://github.com/Ylianst/ESP-IQ2020/pull/136#issuecomment-8056684149)
+confirmed that the reported setting held at zero until restored to one.
+
+`text_sensor.versionstr` is optional. RTC/status-only text configurations can omit
+it; startup polling skips unavailable version configuration and retains the
+existing ten-attempt fallback when a version sensor is configured. Any configured
+IQ measurement can trigger IQ discovery, including a pH-only configuration.
+Inactive mode and the startup delay do not consume discovery attempts for queries
+that were never transmitted.
+
+`sensor.salt_power` is a read-only reported output level from salt-module replies.
+Physical salt modules confirm output through a module reply or controller status.
+A controller request or a local echo cannot confirm output. The Boost binary
+sensor also follows module replies. In emulation mode the component itself
+applies requests for the emulated address.
+
+The read-only sensor does not require a number platform. To control
+output, use `number` datapoint 5. This level is not salt concentration or cartridge
+condition.
+
+When troubleshooting a setting that returns to 1, check which component
+revision the device is running. The `numberAction` debug line records a request,
+including any retries. Check the reported state of number datapoint 5 after
+the next poll to see whether the setting held. Changing the YAML minimum
+cannot make firmware that rejects zero send the command.
+
+```yaml
+sensor:
+  - platform: iq2020
+    salt_power:
+      name: Salt Reported Output
+    iq_hoursleft:
+      name: IQ Remaining Hours
+text_sensor:
+  - platform: iq2020
+    rtc_datetime:
+      name: Spa Local Clock
+```
+
+## Command acknowledgement and retry behavior
+
+Controls use controller reports rather than optimistic number/select publication.
+A changed report updates the displayed actual value while preserving a different,
+newer requested value. A reply with no echoed value does not identify which
+request succeeded and cannot be used to publish the latest requested value.
+
+Switches and absolute numbers allow up to three retries at least 200 ms apart.
+A new request replaces the pending target and retry budget for that control.
+Relative light steps require fresh status feedback and allow three retries
+before the five-second deadline.
+
+Audio Source keeps the existing labels `iPOD`, `TV`, `Aux` and `Bluetooth`.
+The driver sends a source change once. If the controller has yet to report
+the requested source, the driver asks for audio status up to three times
+within five seconds. An acknowledgement without a source leaves the displayed
+label unchanged. A matching report or switching to passive mode ends the checks.
+
+Temperature deltas wait for actual status readback before a queued target is sent.
+A bare ACK only requests an earlier poll, so duplicate/delayed ACKs cannot overwrite
+a newer target. There are at most two further readback-driven delta attempts and a
+15-second overall request deadline. Invalid targets and requests while inactive are rejected; disabling active
+mode discards queued commands so reenabling it does not replay old user actions.
+
+The relay's TCP connection sensor describes relay clients, not spa-bus health.
+IQ response receipt is not an IQ sample timestamp. Automatic freshness alarms,
+module-absence timeouts and chemistry invalidation remain unimplemented pending
+controller-specific traffic evidence. No default silence interval is advertised
+as proof of a sensor fault.

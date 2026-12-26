@@ -27,10 +27,11 @@ def harness(component):
     lights_end = source.index("#endif", lights_start)
     filters_start = source.index('ESP_LOGD(TAG, "Changed Current Temp:')
     filters_start = source.index("\n\t\t\t}", filters_start) + len("\n\t\t\t}")
-    filters_end = source.index("\n\t\t\tif (pending_temp != NOT_SET)", filters_start)
+    filters_end = source.index("\n\t\t\treconcileTemperature();", filters_start)
     defines = "\n".join(re.findall(r"^#define .+$", header, flags=re.M))
     code = r'''
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -66,8 +67,12 @@ public:
     int lights_cycle_on[4] = {}, lights_cycle_speed[4] = {}, lights_color_raw[4] = {1,1,1,1};
     int lights_cycle_request[4] = {}, lights_cycle_frozen[4] = {};
     unsigned char processingBuffer[256] = {};
+    uint32_t audio_readback_at_ = 0;
     unsigned long next_poll = 0, next_retry = 0;
-    int next_retry_count = 0, cmdlen = 140, ace_status = 0;
+    int cmdlen = 140, ace_status = 0;
+    bool active_ = true;
+    uint8_t select_retry[SELECTCOUNT] = {}, number_retry[NUMBERCOUNT] = {};
+    unsigned long select_deadline[SELECTCOUNT] = {}, number_deadline[NUMBERCOUNT] = {};
     unsigned char audio_module_address = 0x33, salt_module_address = 0x29;
     std::vector<std::vector<unsigned char>> sent;
     size_t processed = 0;
@@ -81,10 +86,10 @@ public:
         sent.emplace_back(data,data+len);
     }
     void setSwitchState(unsigned int id, int value) { switch_state[id] = value; }
-    void selectAction(unsigned int,int);
+    void selectAction(unsigned int,int,bool=false);
     void setSelectState(unsigned int,int);
 #ifdef USE_IQ2020_NUMBER
-    void numberAction(unsigned int,int);
+    void numberAction(unsigned int,int,bool=false);
     void setNumberState(unsigned int,int);
 #endif
     void status();
@@ -117,6 +122,7 @@ public:
     for name in ("selectAction", "setSelectState"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
     code += "#ifdef USE_IQ2020_NUMBER\n"
+    code += method(source, "bool validNumberValue(") + "\n"
     for name in ("numberAction", "setNumberState"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
     code += "#endif\n"
@@ -231,6 +237,17 @@ void frozenPanel() {
                 "Selecting a solid color must stop a running cycle before restoring its base color");
     }
 }
+void colorSteps() {
+    IQ2020Component c;
+    c.status();
+    c.selectAction(1,7);
+    c.settle();
+    require(c.select_state[1]==7 && c.select_pending[1]==NOT_SET,"All six color steps must complete");
+    c.sent.clear();
+    c.selectAction(1,8);
+    for (int i=0;i<12;i++) c.status(); // Drop all commands.
+    require(c.sent.size()==4 && c.select_pending[1]==NOT_SET,"A stalled cycle must stop retrying");
+}
 void filters() {
     IQ2020Component c;
     c.processingBuffer[123]=44;
@@ -258,7 +275,8 @@ int main(int argc,char** argv) {
     try {
         require(argc==2,"Expected test case");
         std::string name=argv[1];
-        if (name=="cycle-off") cycleOff();
+        if (name=="color-steps") colorSteps();
+        else if (name=="cycle-off") cycleOff();
         else if (name=="speed-only") speedOnly();
         else if (name=="layouts") layouts();
         else if (name=="frozen-panel") frozenPanel();
@@ -316,6 +334,9 @@ class ControlTests(unittest.TestCase):
     def test_seven_eight_and_nine_option_compatibility(self):
         self.run_case("layouts")
 
+    def test_color_steps_and_stalled_cycle(self):
+        self.run_case("color-steps")
+
     def test_panel_colors_clear_frozen_state(self):
         self.run_case("frozen-panel")
 
@@ -339,6 +360,7 @@ def polling_harness(component):
 #define ESP_LOGW(...)
 #define ESP_LOGE(...)
 #define USE_TEXT_SENSOR
+#define USE_IQ2020_SELECT
 unsigned long clock_ms = 1000;
 unsigned long millis() { return clock_ms; }
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -377,13 +399,20 @@ public:
     int delay_start_ = 30, version_poll_count = 0, got_iq_data = 0, polling_rate_ = 65;
     unsigned long activate_at_ = 0, next_poll = 0, next_retry = 0, last_iq_poll = 0;
     unsigned long connectionKit = 1, last_pin_check_time = 0;
-    int next_retry_count = 0, switch_pending[SWITCHCOUNT];
+    int switch_pending[SWITCHCOUNT], switch_state[SWITCHCOUNT] = {};
+    uint8_t switch_retry[SWITCHCOUNT] = {};
+    int got_audio_data = 5, select_pending[SELECTCOUNT], select_state[SELECTCOUNT] = {};
+    uint8_t select_retry[SELECTCOUNT] = {};
+    uint32_t audio_readback_at_ = 0, select_deadline[SELECTCOUNT] = {};
+    int pending_temp = NOT_SET, pending_temp_cmd = NOT_SET, pending_temp_retry = 0;
+    unsigned long temp_command_deadline_ = 0;
     std::string versionstr;
     unsigned char outboundBuffer[IQ2020OUTBUFLEN] = {}, processingBuffer[IQ202BUFLEN] = {};
     int processingBufferLen = 0;
     std::vector<std::vector<unsigned char>> received;
     IQ2020Component(Stream *stream) : stream_(stream) {
         std::fill_n(switch_pending, SWITCHCOUNT, NOT_SET);
+        std::fill_n(select_pending, SELECTCOUNT, NOT_SET);
     }
     void accept() {}
     void read() {}
@@ -391,8 +420,9 @@ public:
     void write() {}
     void cleanup() {}
     void setSwitchState(int, bool) {}
+    void setSelectState(int, int) {}
     void set_active(bool value) { active_ = value; }
-    void switchAction(int, int) {}
+    void switchAction(int, int, bool) {}
     void loop();
     void pollState();
     void sendIQ2020Command(unsigned char, unsigned char, unsigned char, unsigned char*, int);
@@ -470,6 +500,44 @@ void retry() {
     require(stream.iq_count() == 6, "Retry interval must support custom rates and clock wraparound");
 #endif
 }
+void audioReadback() {
+    Stream stream;
+    IQ2020Component c(&stream);
+    c.select_pending[SELECT_AUDIO_SOURCE] = 4;
+    c.select_retry[SELECT_AUDIO_SOURCE] = SWITCH_RETRY_COUNT;
+    c.select_deadline[SELECT_AUDIO_SOURCE] = 4900;
+    c.audio_readback_at_ = 0;
+    c.next_poll = UINT32_MAX;
+    clock_ms = UINT32_MAX; c.loop();
+    require(stream.sent.empty(), "No early readback before rollover");
+    clock_ms = 0; c.loop();
+    require(stream.sent.size() == 1 && stream.sent.back()[5] == 0x19 && stream.sent.back()[6] == 0x01,
+            "Explicit status query wins over a due general poll after discovery");
+    // Startup discovery must not issue a second audio query for a pending request.
+    c.got_audio_data = 0;
+    c.select_state[SELECT_AUDIO_SOURCE] = NOT_SET;
+    clock_ms = 99; c.loop();
+    require(stream.sent.size() == 1, "Leave time for audio status");
+    clock_ms = 101; c.loop();
+    require(stream.sent.size() == 2 && stream.sent.back()[5] == 2, "Resume deferred general poll");
+    require(c.got_audio_data == 0, "Pending readback must preserve discovery attempts");
+    c.got_audio_data = 5;
+#ifdef USE_SENSOR
+    Sensor sensor;
+    c.iq_ph_sensor_ = &sensor;
+    c.got_iq_data = 3;
+    c.last_iq_poll = 0;
+    c.polling_rate_ = 5;
+    c.select_deadline[SELECT_AUDIO_SOURCE] = 7500;
+    clock_ms = 5000; c.loop();
+    require(stream.sent.size() == 3 && stream.iq_count() == 1, "IQ retry retains priority");
+    clock_ms = 5999; c.loop();
+    require(stream.sent.size() == 3 && c.select_retry[SELECT_AUDIO_SOURCE] == SWITCH_RETRY_COUNT - 1,
+            "Deferring audio must preserve its readback budget");
+    clock_ms = 6000; c.loop();
+    require(stream.sent.size() == 4 && stream.sent.back()[5] == 0x19, "Resume audio after IQ");
+#endif
+}
 void receive() {
     Stream stream;
     IQ2020Component c(&stream);
@@ -489,6 +557,7 @@ int main(int argc, char **argv) {
         std::string name = argv[1];
         if (name == "startup") startup();
         else if (name == "retry") retry();
+        else if (name == "audio-readback") audioReadback();
         else if (name == "receive") receive();
         else throw std::runtime_error("Unknown test case");
     } catch (const std::exception &error) {
@@ -538,6 +607,9 @@ class PollingTests(unittest.TestCase):
 
     def test_unanswered_iq_retries_without_starving_general_polling(self):
         self.run_case("retry")
+
+    def test_audio_readback_after_discovery_and_rollover(self):
+        self.run_case("audio-readback")
 
     def test_batched_and_fragmented_receive_compaction(self):
         self.run_case("receive")

@@ -3,6 +3,7 @@
 Use Python 3.12 and `pip install -r requirements-test.txt` for the pinned ESPHome baseline.
 Host control tests use Clang or GCC with AddressSanitizer and UndefinedBehaviorSanitizer,
 or MSVC from an initialized Windows developer shell.
+The additional draft harnesses require Clang or GCC with both sanitizers.
 
 Run available native tests with `python -m unittest discover -s tests -v`.
 Control tests exercise maintained/dev production methods with transport stubs,
