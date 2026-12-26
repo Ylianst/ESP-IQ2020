@@ -31,6 +31,8 @@
 #define SWITCHCOUNT 12
 #define SWITCH_RETRY_COUNT 3
 #define SWITCH_RETRY_TIME 200
+#define CONTROL_READBACK_TIMEOUT 5000
+#define TEMP_READBACK_TIMEOUT 15000
 #define SWITCH_LIGHTS 0
 #define SWITCH_SPALOCK 1
 #define SWITCH_TEMPLOCK 2
@@ -104,7 +106,7 @@ public:
 	void set_ace_emulation(bool ace_emulation) { this->ace_emulation_ = ace_emulation; }
 	void set_freshwater_emulation(bool freshwater_emulation) { this->freshwater_emulation_ = freshwater_emulation; }
 	void set_audio_emulation(bool audio_emulation) { this->audio_emulation_ = audio_emulation; }
-	void set_active(bool active) { this->active_ = active; setSwitchState(SWITCH_ACTIVE, active_); }
+	void set_active(bool active);
 	void set_delay_start(int delay_start) { this->delay_start_ = delay_start; }
 	void set_old_clock(bool old_clock) { this->old_clock_ = old_clock; }
 	void set_coolzone_enabled(bool coolzone_enabled) { this->coolzone_enabled_ = coolzone_enabled; }
@@ -194,18 +196,24 @@ public:
 	float get_setup_priority() const override { return esphome::setup_priority::AFTER_WIFI; }
 
 	void set_port(uint16_t port) { this->port_ = port; }
-	void switchAction(unsigned int switchid, int state);
+	void switchAction(unsigned int switchid, int state, bool retry = false);
 #ifdef USE_IQ2020_SELECT
 	void selectAction(unsigned int selectid, int state);
 #endif
 #ifdef USE_IQ2020_NUMBER
-	void numberAction(unsigned int numberid, int state);
+	void numberAction(unsigned int numberid, int state, bool retry = false);
 #endif
 	void setTempAction(float newtemp);
 	void setCoolzoneMode(int mode);
 	void setTime(int hour, int minute, int second, int year, int month, int day);
 
 protected:
+	void sendPendingTemperature();
+	void reconcileTemperature();
+	void retryPending(uint32_t now);
+#ifdef USE_IQ2020_SELECT
+	void selectAction_(unsigned int selectid, int state, bool retry);
+#endif
 	void publish_sensor();
 	void setAudioButton(int button);
 
@@ -327,11 +335,15 @@ protected:
 	std::unique_ptr<esphome::socket::Socket> socket_{};
 	std::vector<Client> clients_{};
 	std::string versionstr;
-	int switch_state[SWITCHCOUNT];   // Current state of all switches
-	int switch_pending[SWITCHCOUNT]; // Desired state of all switches
+	int switch_state[SWITCHCOUNT]{};   // Current state of all switches
+	int switch_pending[SWITCHCOUNT]{};
+	uint32_t switch_deadline[SWITCHCOUNT]{};
+	uint8_t switch_retry[SWITCHCOUNT]{};
 #ifdef USE_IQ2020_SELECT
 	int select_state[SELECTCOUNT];   // Current state of all selects
-	int select_pending[SELECTCOUNT]; // Desired state of all selects
+	int select_pending[SELECTCOUNT];
+	uint8_t select_retry[SELECTCOUNT]{};
+	unsigned long select_deadline[SELECTCOUNT]{};
 	int lights_cycle_on[4] = { 0, 0, 0, 0 };      // Per light zone: color cycle running (lights status byte 12+zone)
 	int lights_cycle_speed[4] = { 0, 0, 0, 0 };   // Per light zone: color cycle speed 0-3 (lights status byte 16+zone)
 	int lights_color_raw[4] = { 1, 1, 1, 1 };     // Per light zone: raw color byte, 1-7 colors, 8 = cycle, 0 = cycle off (lights status byte 20+zone)
@@ -340,7 +352,9 @@ protected:
 #endif
 #ifdef USE_IQ2020_NUMBER
 	int number_state[NUMBERCOUNT];   // Current state of all numbers
-	int number_pending[NUMBERCOUNT]; // Desired state of all numbers
+	int number_pending[NUMBERCOUNT];
+	uint8_t number_retry[NUMBERCOUNT]{};
+	unsigned long number_deadline[NUMBERCOUNT]{};
 #endif
 	unsigned long connectionKit = 0; // The time the spa connection kit was last seen
 	int version_poll_count = 0;     // Number of version poll attempts made
@@ -362,7 +376,7 @@ protected:
 	unsigned long next_poll = 0;
 	unsigned long next_retry = 0;
 	unsigned long last_pin_check_time = 0;
-	int next_retry_count = 0;
+	unsigned long temp_command_deadline_ = 0;
 	int salt_power = NOT_SET; // This is polled too frequently to send to HA each time.
 	int salt_content = NOT_SET; // This is polled too frequently to send to HA each time.
 	unsigned char salt_module_address = 0x29; // Last seen salt module address (0x24 legacy ACE, 0x29 freshwater salt).

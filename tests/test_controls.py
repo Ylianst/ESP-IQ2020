@@ -27,11 +27,13 @@ def harness(component):
     lights_end = source.index("#endif", lights_start)
     filters_start = source.index('ESP_LOGD(TAG, "Changed Current Temp:')
     filters_start = source.index("\n\t\t\t}", filters_start) + len("\n\t\t\t}")
-    filters_end = source.index("\n\t\t\tif (pending_temp != NOT_SET)", filters_start)
+    filters_end = source.index("\n\t\t\treconcileTemperature();", filters_start)
     defines = "\n".join(re.findall(r"^#define .+$", header, flags=re.M))
     code = r'''
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -40,7 +42,10 @@ def harness(component):
 #define USE_IQ2020_NUMBER
 #endif
 #define ESP_LOGD(...)
-unsigned long millis() { return 1000; }
+#define ESP_LOGE(...)
+uint32_t clock_ms = 1000;
+unsigned long millis() { return clock_ms; }
+namespace esphome { float celsius_to_fahrenheit(float c) { return c * 9 / 5 + 32; } }
 struct Traits {
     std::vector<std::string> options = {"Violet","Blue","Cyan","Green","White","Yellow","Red","Cycle","Cycle Off"};
     const std::vector<std::string>& get_options() { return options; }
@@ -58,21 +63,35 @@ struct Number { void publish_state(int) {} };
     code += defines + r'''
 IQ2020Select *g_iq2020_select[SELECTCOUNT] = {};
 Number *g_iq2020_number[NUMBERCOUNT] = {};
+struct Switch { void publish_state(bool) {} };
+struct Fan { void updateState(int) {} };
+Switch *g_iq2020_switch[SWITCHCOUNT] = {};
+Fan *g_iq2020_fan[FANCOUNT] = {};
+bool ace_emulation_ = false;
+unsigned char ace_flags = 1;
 class IQ2020Component {
 public:
     int select_state[SELECTCOUNT], select_pending[SELECTCOUNT];
     int number_state[NUMBERCOUNT], number_pending[NUMBERCOUNT];
-    int switch_state[SWITCHCOUNT] = {};
+    int switch_state[SWITCHCOUNT] = {}, switch_pending[SWITCHCOUNT];
+    uint8_t switch_retry[SWITCHCOUNT] = {}, select_retry[SELECTCOUNT] = {}, number_retry[NUMBERCOUNT] = {};
+    uint32_t switch_deadline[SWITCHCOUNT] = {}, select_deadline[SELECTCOUNT] = {}, number_deadline[NUMBERCOUNT] = {};
+    uint32_t activate_at_ = 0, temp_command_deadline_ = 0;
+    bool temp_celsius = true, coolzone_enabled_ = false;
+    float target_temp = 37, pending_temp = NOT_SET, pending_temp_cmd = NOT_SET;
+    int pending_temp_retry = 0;
     int lights_cycle_on[4] = {}, lights_cycle_speed[4] = {}, lights_color_raw[4] = {1,1,1,1};
     int lights_cycle_request[4] = {}, lights_cycle_frozen[4] = {};
     unsigned char processingBuffer[256] = {};
     unsigned long next_poll = 0, next_retry = 0;
-    int next_retry_count = 0, cmdlen = 140, ace_status = 0;
+    int cmdlen = 140, ace_status = 0;
     unsigned char audio_module_address = 0x33, salt_module_address = 0x29;
     std::vector<std::vector<unsigned char>> sent;
     size_t processed = 0;
+    bool active_ = true;
     bool honors_cycle = false;
     IQ2020Component() {
+        std::fill_n(switch_pending, SWITCHCOUNT, NOT_SET);
         for (int i=0;i<SELECTCOUNT;i++) select_state[i]=select_pending[i]=NOT_SET;
         for (int i=0;i<NUMBERCOUNT;i++) number_state[i]=number_pending[i]=NOT_SET;
         for (int i=0;i<4;i++) processingBuffer[20+i]=1;
@@ -80,11 +99,19 @@ public:
     void sendIQ2020Command(unsigned char,unsigned char,unsigned char,unsigned char *data,int len) {
         sent.emplace_back(data,data+len);
     }
-    void setSwitchState(unsigned int id, int value) { switch_state[id] = value; }
+    void set_active(bool);
+    void retryPending(uint32_t);
+    void setTempAction(float);
+    void sendPendingTemperature();
+    void reconcileTemperature();
+    void temperatureAck();
+    void switchAction(unsigned int,int,bool=false);
+    void setSwitchState(unsigned int,int);
+    void selectAction_(unsigned int,int,bool);
     void selectAction(unsigned int,int);
     void setSelectState(unsigned int,int);
 #ifdef USE_IQ2020_NUMBER
-    void numberAction(unsigned int,int);
+    void numberAction(unsigned int,int,bool=false);
     void setNumberState(unsigned int,int);
 #endif
     void status();
@@ -116,7 +143,13 @@ public:
 '''
     for name in ("selectAction", "setSelectState"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
+    for name in ("selectAction_", "set_active", "retryPending", "switchAction", "setSwitchState",
+                 "setTempAction", "sendPendingTemperature", "reconcileTemperature"):
+        code += method(source, "void IQ2020Component::" + name + "(") + "\n"
+    code += "void IQ2020Component::temperatureAck() {\n"
+    code += method(source, "if ((pending_temp != NOT_SET) && (cmdlen == 9)") + "\n}\n"
     code += "#ifdef USE_IQ2020_NUMBER\n"
+    code += method(source, "bool validNumberValue(") + "\n"
     for name in ("numberAction", "setNumberState"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
     code += "#endif\n"
@@ -254,6 +287,86 @@ void filters() {
     require(unknown.sent.empty(),"Unknown companion length must not be overwritten");
 #endif
 }
+#ifdef USE_IQ2020_NUMBER
+void independentRetries() {
+    IQ2020Component c;
+    clock_ms = UINT32_MAX - 100;
+    c.switchAction(SWITCH_SPALOCK, 1);
+    c.switchAction(SWITCH_TEMPLOCK, 1);
+    c.numberAction(NUMBER_AUDIO_TREBLE, 2);
+    c.setSwitchState(SWITCH_TEMPLOCK, NOT_SET);
+    c.setSwitchState(SWITCH_SPALOCK, 0);
+    c.setNumberState(NUMBER_AUDIO_TREBLE, -1);
+    c.retryPending(clock_ms += SWITCH_RETRY_TIME - 1);
+    require(c.sent.size() == 3, "No early retry across timer rollover");
+    c.retryPending(++clock_ms);
+    require(c.sent.size() == 6 && c.number_state[NUMBER_AUDIO_TREBLE] == -1 &&
+            c.number_pending[NUMBER_AUDIO_TREBLE] == 2, "Empty ACK and mismatched reports must preserve pending targets");
+    c.setSwitchState(SWITCH_SPALOCK, 1);
+    c.setNumberState(NUMBER_AUDIO_TREBLE, 2);
+    require(c.switch_pending[SWITCH_SPALOCK] == NOT_SET && c.number_pending[NUMBER_AUDIO_TREBLE] == NOT_SET,
+            "Matching feedback must clear just the corresponding controls");
+    for (int i = 0; i < 6; i++) c.retryPending(clock_ms += SWITCH_RETRY_TIME);
+    require(c.sent.size() == 8 && c.sent[6] == c.sent[1] && c.sent[7] == c.sent[1] &&
+            c.switch_pending[SWITCH_TEMPLOCK] == NOT_SET, "Only the unconfirmed switch may exhaust its three retries");
+}
+void expiredSaltWrite() {
+    IQ2020Component c;
+    c.setNumberState(NUMBER_SALT_POWER, 1);
+    c.numberAction(NUMBER_SALT_POWER, 2);
+    for (int i = 0; i <= SWITCH_RETRY_COUNT; i++) {
+        c.setNumberState(NUMBER_SALT_POWER, 1);
+        c.retryPending(clock_ms += SWITCH_RETRY_TIME);
+    }
+    require(c.sent.size() == 4 && c.number_state[NUMBER_SALT_POWER] == 1 &&
+            c.number_pending[NUMBER_SALT_POWER] == NOT_SET, "Exhausted retries must retain the actual salt output");
+    c.switchAction(SWITCH_SPALOCK, 1);
+    c.retryPending(clock_ms += SWITCH_RETRY_TIME);
+    require(c.sent.size() == 6 && c.sent[4] == c.sent[5] && c.sent[4] != c.sent[0],
+            "An unrelated write must not revive an expired salt request");
+}
+#endif
+void passiveAndTimeout() {
+    IQ2020Component c;
+    c.status();
+    const auto started = clock_ms;
+    c.selectAction(1, 2);
+    c.setTempAction(38);
+    c.retryPending(clock_ms += SWITCH_RETRY_TIME);
+    require(c.sent.size() == 2, "Relative changes must wait for actual status");
+    c.retryPending(clock_ms = started + CONTROL_READBACK_TIMEOUT);
+    require(c.select_pending[1] == NOT_SET && c.pending_temp == 38, "Each control has its own deadline");
+    c.retryPending(clock_ms = started + TEMP_READBACK_TIMEOUT);
+    require(c.pending_temp == NOT_SET && c.pending_temp_cmd == NOT_SET && c.sent.size() == 2,
+            "Temperature timeout must release the pending delta without replaying it");
+    c.switchAction(SWITCH_TEMPLOCK, 1);
+    c.selectAction(1, 2);
+    c.setTempAction(38);
+    auto before = c.sent.size();
+    c.set_active(false);
+    c.switchAction(SWITCH_SPALOCK, 1);
+    c.setTempAction(39);
+    c.set_active(true);
+    c.retryPending(clock_ms += SWITCH_RETRY_TIME);
+    require(c.sent.size() == before && c.switch_pending[SWITCH_TEMPLOCK] == NOT_SET &&
+            c.select_pending[1] == NOT_SET && c.pending_temp == NOT_SET, "Passive mode must discard all queued writes");
+}
+void temperatureReadback() {
+    IQ2020Component c;
+    c.setTempAction(37.5f);
+    c.setTempAction(36.5f);
+    c.cmdlen = 9;
+    c.processingBuffer[5] = 1; c.processingBuffer[6] = 9; c.processingBuffer[7] = 6;
+    c.temperatureAck();
+    require(c.sent.size() == 1 && c.sent[0].back() == 1 && c.pending_temp_cmd == 37.5f &&
+            c.pending_temp == 36.5f, "An ACK cannot confirm a newer temperature request");
+    c.target_temp = 37.5f;
+    c.reconcileTemperature();
+    require(c.sent.size() == 2 && c.sent[1].back() == 0xfe, "Recalculate the delta from the reported target");
+    c.target_temp = 36.5f;
+    c.reconcileTemperature();
+    require(c.sent.size() == 2 && c.pending_temp == NOT_SET, "Matching readback must finish the request");
+}
 int main(int argc,char** argv) {
     try {
         require(argc==2,"Expected test case");
@@ -263,6 +376,12 @@ int main(int argc,char** argv) {
         else if (name=="layouts") layouts();
         else if (name=="frozen-panel") frozenPanel();
         else if (name=="filters") filters();
+#ifdef USE_IQ2020_NUMBER
+        else if (name=="independent-retries") independentRetries();
+        else if (name=="expired-salt") expiredSaltWrite();
+#endif
+        else if (name=="passive-timeout") passiveAndTimeout();
+        else if (name=="temperature-readback") temperatureReadback();
         else throw std::runtime_error("Unknown test case");
     } catch (const std::exception& error) {
         std::fprintf(stderr,"%s\n",error.what());
@@ -321,6 +440,18 @@ class ControlTests(unittest.TestCase):
 
     def test_filter_and_economy_status_without_sensors(self):
         self.run_case("filters", economy=True)
+
+    def test_independent_retries_and_matching_feedback(self):
+        self.run_case("independent-retries")
+
+    def test_unrelated_write_cannot_revive_expired_salt_request(self):
+        self.run_case("expired-salt")
+
+    def test_passive_mode_and_readback_timeout(self):
+        self.run_case("passive-timeout", economy=True)
+
+    def test_temperature_delta_waits_for_controller_readback(self):
+        self.run_case("temperature-readback", economy=True)
 
 
 def polling_harness(component):
@@ -392,7 +523,7 @@ public:
     void cleanup() {}
     void setSwitchState(int, bool) {}
     void set_active(bool value) { active_ = value; }
-    void switchAction(int, int) {}
+    void retryPending(uint32_t) {}
     void loop();
     void pollState();
     void sendIQ2020Command(unsigned char, unsigned char, unsigned char, unsigned char*, int);

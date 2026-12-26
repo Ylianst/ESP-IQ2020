@@ -1,3 +1,4 @@
+#include <cmath>
 #include "iq2020.h"
 #include "fan/iq2020_fan.h"
 #include "switch/iq2020_switch.h"
@@ -57,6 +58,24 @@ static const char *salt_level_friendly_text(int salt_level) {
 	return "red-high";
 }
 
+void IQ2020Component::set_active(bool active) {
+	this->active_ = active;
+	activate_at_ = 0;
+	if (!active) {
+		for (unsigned i = 0; i < SWITCHCOUNT; i++) { switch_pending[i] = NOT_SET; switch_retry[i] = 0; }
+#ifdef USE_IQ2020_SELECT
+		for (unsigned i = 0; i < SELECTCOUNT; i++) { select_pending[i] = NOT_SET; select_retry[i] = 0; }
+		for (auto &request : lights_cycle_request) request = 0;
+#endif
+#ifdef USE_IQ2020_NUMBER
+		for (unsigned i = 0; i < NUMBERCOUNT; i++) { number_pending[i] = NOT_SET; number_retry[i] = 0; }
+#endif
+		pending_temp = pending_temp_cmd = NOT_SET;
+		pending_temp_retry = 0;
+	}
+	setSwitchState(SWITCH_ACTIVE, active_);
+}
+
 void IQ2020Component::setup() {
 	for (int i = 0; i < SWITCHCOUNT; i++) { switch_state[i] = switch_pending[i] = NOT_SET; }
 #ifdef USE_IQ2020_SELECT
@@ -112,6 +131,53 @@ void IQ2020Component::setup() {
 	pollState();
 }
 
+void IQ2020Component::retryPending(uint32_t now) {
+	// Each requested datapoint owns its retry budget. Replaying a request must
+	// not replenish it or consume another control's retries.
+	if ((int32_t)(now - next_retry) >= 0) {
+		next_retry = now + SWITCH_RETRY_TIME;
+		for (unsigned i = 0; i < SWITCHCOUNT; i++) {
+			if (switch_pending[i] == NOT_SET) continue;
+			if (active_ && switch_retry[i] > 0 && (int32_t)(now - switch_deadline[i]) < 0) {
+				switchAction(i, switch_pending[i], true);
+			} else {
+				switch_retry[i] = 0;
+				if (switch_state[i] == NOT_SET) switch_pending[i] = NOT_SET;
+				else setSwitchState(i, switch_state[i]);
+			}
+		}
+#ifdef USE_IQ2020_SELECT
+		for (unsigned i = 0; i < SELECTCOUNT; i++) {
+			if (select_pending[i] == NOT_SET) continue;
+			// Relative light commands need a fresh status before another step.
+			if (active_ && (int32_t)(now - select_deadline[i]) < 0) {
+				if (i != SELECT_AUDIO_SOURCE) continue;
+				if (select_retry[i] > 0) {
+					selectAction_(i, select_pending[i], true);
+					continue;
+				}
+			}
+			select_pending[i] = NOT_SET;
+			select_retry[i] = 0;
+			setSelectState(i, select_state[i]);
+		}
+#endif
+#ifdef USE_IQ2020_NUMBER
+		for (unsigned i = 0; i < NUMBERCOUNT; i++) {
+			if (number_pending[i] == NOT_SET) continue;
+			if (active_ && i >= NUMBER_LIGHTS1_INTENSITY && i <= NUMBER_LIGHTS4_INTENSITY && (int32_t)(now - number_deadline[i]) < 0) continue;
+			if (active_ && (int32_t)(now - number_deadline[i]) < 0 && number_retry[i] > 0) numberAction(i, number_pending[i], true);
+			else { number_pending[i] = NOT_SET; number_retry[i] = 0; setNumberState(i, number_state[i]); }
+		}
+#endif
+	}
+	if ((pending_temp != NOT_SET) && (!active_ || (int32_t)(now - temp_command_deadline_) >= 0)) {
+		ESP_LOGE(TAG, "Temperature request expired without confirmed readback");
+		pending_temp = pending_temp_cmd = NOT_SET;
+		pending_temp_retry = 0;
+	}
+}
+
 void IQ2020Component::loop() {
 	this->accept();
 	this->read();
@@ -125,42 +191,7 @@ void IQ2020Component::loop() {
 		activate_at_ = 0;
 		set_active(true);
 	}
-	// Check if there is any pending commands that need retry
-	if ((next_retry_count > 0) && (next_retry < now)) {
-		for (int switchid = 0; switchid < SWITCHCOUNT; switchid++) {
-			if (switch_pending[switchid] != NOT_SET) {
-				ESP_LOGE(TAG, "Retry switch %d set to %d", switchid, switch_pending[switchid]);
-				switchAction(switchid, switch_pending[switchid]); // Try again
-				next_retry_count--; // Setup for the next retry
-				next_retry = ::millis() + SWITCH_RETRY_TIME;
-				break; // Only retry one command
-			}
-		}
-#ifdef USE_IQ2020_SELECT
-		for (int selectid = 0; selectid < SELECTCOUNT; selectid++) {
-			if (select_pending[selectid] != NOT_SET) {
-				ESP_LOGE(TAG, "Retry select %d set to %d", selectid, select_pending[selectid]);
-				selectAction(selectid, select_pending[selectid]); // Try again
-				next_retry_count--; // Setup for the next retry
-				next_retry = ::millis() + SWITCH_RETRY_TIME;
-				break; // Only retry one command
-			}
-		}
-#endif
-#ifdef USE_IQ2020_NUMBER
-		for (int numberid = 0; numberid < NUMBERCOUNT; numberid++) {
-			if (number_pending[numberid] != NOT_SET) {
-				ESP_LOGE(TAG, "Retry number %d set to %d", numberid, number_pending[numberid]);
-				numberAction(numberid, number_pending[numberid]); // Try again
-				next_retry_count--; // Setup for the next retry
-				next_retry = ::millis() + SWITCH_RETRY_TIME;
-				break; // Only retry one command
-			}
-		}
-#endif
-		// No commands that need retry, clear the retry state
-		next_retry_count = 0;
-	}
+	retryPending(now);
 
 	// Check if it's time to poll for state. We poll each 10 seconds, but add 50 seconds if we get status.
 	if ((connectionKit != 1) && ((connectionKit + 65000) < now)) { // If the connection kit is install, we don't poll
@@ -752,15 +783,12 @@ int IQ2020Component::processIQ2020Command() {
 
 		if ((cmdlen == 13) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x41)) {
 			// Filter settings reply, bit 0 of the flag byte is economy / sleep mode
-			switch_pending[SWITCH_ECON] = NOT_SET;
 			setSwitchState(SWITCH_ECON, (processingBuffer[11] & 1));
 		}
 
 #ifdef USE_IQ2020_NUMBER
 		if ((cmdlen == 13) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x41)) {
 			// Filter cycle settings, includes the current F1 and F2 lengths in minutes
-			number_pending[NUMBER_FILTER1_LENGTH] = NOT_SET;
-			number_pending[NUMBER_FILTER2_LENGTH] = NOT_SET;
 			setNumberState(NUMBER_FILTER1_LENGTH, processingBuffer[7] + (processingBuffer[8] << 8));
 			setNumberState(NUMBER_FILTER2_LENGTH, processingBuffer[9] + (processingBuffer[10] << 8));
 		}
@@ -788,20 +816,21 @@ int IQ2020Component::processIQ2020Command() {
 
 #ifdef USE_IQ2020_NUMBER
 			for (int i = 0; i < 4; i++) {
-				int val = processingBuffer[8 + i];
-				if ((number_pending[NUMBER_LIGHTS1_INTENSITY + i] != NOT_SET) && (val != number_pending[NUMBER_LIGHTS1_INTENSITY + i])) {
-					number_state[NUMBER_LIGHTS1_INTENSITY + i] = val;
-					numberAction(NUMBER_LIGHTS1_INTENSITY + i, number_pending[i]);
-				}
-				else {
-					setNumberState(NUMBER_LIGHTS1_INTENSITY + i, val);
-				}
+				const unsigned id = NUMBER_LIGHTS1_INTENSITY + i;
+				const int intensity = processingBuffer[8 + i];
+				if (intensity > 5) continue;
+				if (number_state[id] != intensity) number_retry[id] = SWITCH_RETRY_COUNT;
+				setNumberState(id, intensity);
+				if (number_pending[id] != NOT_SET) numberAction(id, number_pending[id], true);
 			}
 #endif
 
 #ifdef USE_IQ2020_SELECT
 			// Record the color cycle state of each light zone.
 			for (int i = 0; i < 4; i++) {
+				// Drop cycle intent when its owning speed or color request has expired.
+				if (select_pending[SELECT_LIGHTS1_COLOR + i] == NOT_SET &&
+					select_pending[SELECT_LIGHTS_CYCLE_SPEED] == NOT_SET) lights_cycle_request[i] = 0;
 				int on = (processingBuffer[12 + i] != 0);
 				int raw = processingBuffer[20 + i];
 				// Stopping a running cycle freezes whatever color is showing, while the color byte keeps the
@@ -842,12 +871,23 @@ int IQ2020Component::processIQ2020Command() {
 					else continue;
 					int current = lights_cycle_on[i] ? lights_cycle_speed[i] : 0;
 					if (current == want) { lights_cycle_request[i] = 0; continue; }
+					const int owner = select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET
+						? SELECT_LIGHTS_CYCLE_SPEED : SELECT_LIGHTS1_COLOR + i;
+					if (!active_ || (int32_t)(::millis() - select_deadline[owner]) >= 0 || select_retry[owner] == 0) {
+						lights_cycle_request[i] = 0;
+						if (owner != SELECT_LIGHTS_CYCLE_SPEED) select_pending[owner] = NOT_SET;
+						continue;
+					}
+					if (owner != SELECT_LIGHTS_CYCLE_SPEED) select_retry[owner]--;
 					unsigned char cmd[] = { 0x17, 0x02, (unsigned char)i, (unsigned char)((current < want) ? 0x07 : 0x06) };
 					sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Faster (0x07) or slower (0x06) cycle
 					next_poll = ::millis() + 300;
 					changes++;
 				}
-				if ((changes == 0) && (select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET)) { select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET; }
+				if (select_pending[SELECT_LIGHTS_CYCLE_SPEED] != NOT_SET) {
+					if (changes == 0) select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET;
+					else select_retry[SELECT_LIGHTS_CYCLE_SPEED]--; // One round across all zones.
+				}
 			}
 
 			// Cycle requests use the reported speed as their target; do not replace it with an intermediate speed.
@@ -865,15 +905,11 @@ int IQ2020Component::processIQ2020Command() {
 				int raw = lights_color_raw[zone];
 				// 8 = cycle running, 1-7 = solid color, LIGHTS_COLOR_CYCLE_OFF = cycle stopped on the cycle (8) or cycle off (0) slot.
 				int val = lights_cycle_on[zone] ? 8 : (((raw == 0) || (raw == 8) || lights_cycle_frozen[zone]) ? LIGHTS_COLOR_CYCLE_OFF : raw);
-				if (lights_cycle_request[zone] != 0) continue; // Cycle change in progress
-				if ((select_pending[i] != NOT_SET) && (val != select_pending[i])) {
-					select_state[i] = val;
-					selectAction(i, select_pending[i]);
-				}
-				else {
-					select_pending[i] = NOT_SET;
-					setSelectState(i, val);
-				}
+				if (lights_cycle_request[zone] != 0 || raw > 8) continue;
+				// A multi-step color change can span six slots. Only stalled steps cost a retry.
+				if (select_state[i] != val) select_retry[i] = SWITCH_RETRY_COUNT;
+				setSelectState(i, val);
+				if (select_pending[i] != NOT_SET) selectAction_(i, select_pending[i], true);
 			}
 #endif
 		}
@@ -892,25 +928,9 @@ int IQ2020Component::processIQ2020Command() {
 		}
 
 		if ((pending_temp != NOT_SET) && (cmdlen == 9) && (processingBuffer[5] == 0x01) && (processingBuffer[6] == 0x09) && (processingBuffer[7] == 0x06)) {
-			// Confirmation that the pending temperature change command was received
-			target_temp = pending_temp_cmd;
-			if (pending_temp == pending_temp_cmd) { pending_temp = NOT_SET; pending_temp_retry = 0; }
-			pending_temp = NOT_SET;
-			pending_temp_cmd = NOT_SET;
-			ESP_LOGD(TAG, "Temp Set Confirmation, Target Temp: %.1f", target_temp);
-#ifdef USE_SENSOR
-			if (temp_celsius) {
-				if (this->target_c_temp_sensor_) this->target_c_temp_sensor_->publish_state(target_temp);
-			}
-			else {
-				if (this->target_f_temp_sensor_) this->target_f_temp_sensor_->publish_state(target_temp);
-			}
-#endif
-			if (g_iq2020_climate != NULL) {
-				if (temp_celsius) { g_iq2020_climate->updateTempsC(target_temp, current_temp, climateActionCode()); }
-				else { g_iq2020_climate->updateTempsF(target_temp, current_temp, climateActionCode()); }
-			}
-			next_poll = ::millis() + 5000; // Perform state polling in the next 5 seconds to update heater status.
+			// The ACK contains no target or sequence number. Only a status reply
+			// can confirm the actual temperature and release the next queued delta.
+			next_poll = ::millis() + 100;
 		}
 
 		if (((cmdlen == 140) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x56)) || ((cmdlen == 123) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x55))) {
@@ -1157,28 +1177,7 @@ int IQ2020Component::processIQ2020Command() {
 			if (this->logo_lights_raw_sensor_) this->logo_lights_raw_sensor_->publish_state((float)processingBuffer[16]);
 #endif
 
-			if (pending_temp != NOT_SET) {
-				if (pending_temp == target_temp) {
-					pending_temp = NOT_SET;
-				}
-				else {
-					if (pending_temp_retry > 0) { // Try to adjust the temperature again
-						unsigned char deltaSteps = ((temp_celsius ? 2 : 1) * (pending_temp - target_temp));
-						ESP_LOGD(TAG, "Retry setTempAction: new=%f, target=%f, deltasteps=%d", pending_temp, target_temp, deltaSteps);
-						if (deltaSteps != 0) {
-							unsigned char changeTempCmd[] = { 0x01, 0x09, 0xFF, deltaSteps };
-							sendIQ2020Command(0x01, 0x1F, 0x40, changeTempCmd, 4); // Adjust temp
-							pending_temp_retry--;
-						}
-						else {
-							pending_temp = NOT_SET;
-						}
-					}
-					else {
-						pending_temp = NOT_SET; // Give up
-					}
-				}
-			}
+			reconcileTemperature();
 
 			if (connectionKit <= 1) {
 				// Poll lights state
@@ -1222,7 +1221,17 @@ void IQ2020Component::sendIQ2020Command(unsigned char dst, unsigned char src, un
 	//ESP_LOGD(TAG, "IQ2020 transmit, dst:%02x src:%02x op:%02x datalen:%d", outboundBuffer[1], outboundBuffer[2], outboundBuffer[4], outboundBuffer[3]);
 }
 
-void IQ2020Component::switchAction(unsigned int switchid, int state) {
+void IQ2020Component::switchAction(unsigned int switchid, int state, bool retry) {
+	if (switchid >= SWITCHCOUNT) return;
+	const int maximum = (switchid >= SWITCH_JETS1 && switchid <= SWITCH_JETS3) ? 2 : 1;
+	if (state < 0 || state > maximum) return;
+	if (switchid == SWITCH_ACTIVE) { set_active(state != 0); return; }
+	if (!active_) return;
+	if (retry) { if (switch_retry[switchid] == 0) return; switch_retry[switchid]--; }
+	else {
+		switch_retry[switchid] = SWITCH_RETRY_COUNT;
+		switch_deadline[switchid] = ::millis() + CONTROL_READBACK_TIMEOUT;
+	}
 	ESP_LOGD(TAG, "switchAction, switchid = %d, status = %d", switchid, state);
 	switch (switchid) {
 	case SWITCH_LIGHTS: { // Spa Lights Switch
@@ -1278,7 +1287,8 @@ void IQ2020Component::switchAction(unsigned int switchid, int state) {
 		{   // ACE emulation
 			if ((state == 0) && ((ace_flags & 4) != 0)) { ace_flags -= 4; }
 			if ((state != 0) && ((ace_flags & 4) == 0)) { ace_flags += 4; }
-			switch_state[switchid] = switch_pending[switchid] = state;
+			setSwitchState(switchid, state);
+			return;
 		}
 		else
 		{   // Control a real salt module (legacy ACE or freshwater salt)
@@ -1302,21 +1312,30 @@ void IQ2020Component::switchAction(unsigned int switchid, int state) {
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
 		break;
 	}
-	case SWITCH_ACTIVE: // Active Mode
-	{
-		active_ = state;
-		setSwitchState(SWITCH_ACTIVE, state);
-		break;
-	}
 	default: { return; }
 	}
 	// If the command does not get confirmed, setup to try again
-	next_retry_count += SWITCH_RETRY_COUNT;
 	next_retry = ::millis() + SWITCH_RETRY_TIME;
 }
 
 #ifdef USE_IQ2020_SELECT
 void IQ2020Component::selectAction(unsigned int selectid, int state) {
+	selectAction_(selectid, state, false);
+}
+
+void IQ2020Component::selectAction_(unsigned int selectid, int state, bool retry) {
+	if (selectid >= SELECTCOUNT || !active_) return;
+	const int minimum = selectid == SELECT_LIGHTS_CYCLE_SPEED ? 0 : 1;
+	const int maximum = selectid == SELECT_AUDIO_SOURCE ? 4 : (selectid == SELECT_LIGHTS_CYCLE_SPEED ? 3 : LIGHTS_COLOR_CYCLE_OFF);
+	if (state < minimum || state > maximum) return;
+	if (selectid >= SELECT_LIGHTS1_COLOR && selectid <= SELECT_LIGHTS4_COLOR && select_state[selectid] == NOT_SET) return;
+	if (retry) {
+		if (select_retry[selectid] == 0 || (int32_t)(::millis() - select_deadline[selectid]) >= 0) { select_pending[selectid] = NOT_SET; return; }
+		select_retry[selectid]--;
+	} else {
+		select_retry[selectid] = SWITCH_RETRY_COUNT;
+		select_deadline[selectid] = ::millis() + CONTROL_READBACK_TIMEOUT;
+	}
 	ESP_LOGD(TAG, "selectAction, selectid = %d, state = %d", selectid, state);
 	switch (selectid) {
 	case SELECT_AUDIO_SOURCE: // Audio Source
@@ -1364,10 +1383,11 @@ void IQ2020Component::selectAction(unsigned int selectid, int state) {
 			next_poll = ::millis() + 100;
 			return;
 		}
-		// Solid color: stop a running cycle first, then step one color per status update.
+		// Solid color: cancel any queued cycle start, then stop a running cycle first.
+		lights_cycle_request[zone] = 0;
 		if (lights_cycle_on[zone]) { lights_cycle_request[zone] = -1; next_poll = ::millis() + 100; return; }
 		int current = lights_color_raw[zone];
-		if ((current == state) && !lights_cycle_frozen[zone]) return;
+		if ((current == state) && !lights_cycle_frozen[zone]) { select_pending[selectid] = NOT_SET; return; }
 		// A frozen cycle shows another color than the color byte: step away from it, the next update steps back.
 		lights_cycle_frozen[zone] = 0;
 		if (current == state) {
@@ -1384,16 +1404,36 @@ void IQ2020Component::selectAction(unsigned int selectid, int state) {
 		return; // Don't do the normal retry logic.
 	}
 	}
-	// If the command does not get confirmed, setup to try again
-	next_retry_count += SWITCH_RETRY_COUNT;
 	next_retry = ::millis() + SWITCH_RETRY_TIME;
 }
 #endif
 
 #ifdef USE_IQ2020_NUMBER
-void IQ2020Component::numberAction(unsigned int numberid, int value) {
+static bool validNumberValue(unsigned numberid, int value) {
+	if (numberid >= NUMBERCOUNT) return false;
+	int minimum = 0, maximum = 5;
+	if (numberid == NUMBER_AUDIO_VOLUME) maximum = 100;
+	else if (numberid >= NUMBER_AUDIO_TREBLE && numberid <= NUMBER_AUDIO_BALANCE) { minimum = -5; maximum = 5; }
+	else if (numberid == NUMBER_AUDIO_SUBWOOFER) maximum = 11;
+	else if (numberid == NUMBER_SALT_POWER) maximum = 10;
+	else if (numberid == NUMBER_SALT_STATUS) maximum = 7;
+	else if (numberid == NUMBER_FILTER1_LENGTH || numberid == NUMBER_FILTER2_LENGTH)
+		return value >= 0 && value <= 360 && value % 30 == 0;
+	return value >= minimum && value <= maximum;
+}
+
+void IQ2020Component::numberAction(unsigned int numberid, int value, bool retry) {
+	if (numberid >= NUMBERCOUNT || !active_) return;
+	if (!validNumberValue(numberid, value)) return;
+	if (numberid >= NUMBER_LIGHTS1_INTENSITY && numberid <= NUMBER_LIGHTS4_INTENSITY && number_state[numberid] == NOT_SET) return;
+	if (retry) {
+		if (number_retry[numberid] == 0 || (int32_t)(::millis() - number_deadline[numberid]) >= 0) { number_pending[numberid] = NOT_SET; return; }
+		number_retry[numberid]--;
+	} else {
+		number_retry[numberid] = SWITCH_RETRY_COUNT;
+		number_deadline[numberid] = ::millis() + CONTROL_READBACK_TIMEOUT;
+	}
 	ESP_LOGD(TAG, "numberAction, numberid = %d, value = %d", numberid, value);
-	number_pending[numberid] = value;
 	switch (numberid) {
 	case NUMBER_AUDIO_VOLUME:
 	{
@@ -1453,7 +1493,8 @@ void IQ2020Component::numberAction(unsigned int numberid, int value) {
 	case NUMBER_SALT_STATUS:
 	{
 		ace_status = value;
-		break;
+		setNumberState(numberid, value);
+		return;
 	}
 	case NUMBER_FILTER1_LENGTH:
 	case NUMBER_FILTER2_LENGTH:
@@ -1461,8 +1502,7 @@ void IQ2020Component::numberAction(unsigned int numberid, int value) {
 		// Both lengths are written together, so the other one must be known first
 		int other = (numberid == NUMBER_FILTER1_LENGTH) ? NUMBER_FILTER2_LENGTH : NUMBER_FILTER1_LENGTH;
 		int other_value = (number_pending[other] != NOT_SET) ? number_pending[other] : number_state[other];
-		if ((other_value == NOT_SET) || (value < 0) || (value > 360)) { number_pending[numberid] = NOT_SET; return; }
-		value = (value / 30) * 30;
+		if (other_value == NOT_SET) { number_pending[numberid] = NOT_SET; return; }
 		number_pending[numberid] = value;
 		int f1 = (numberid == NUMBER_FILTER1_LENGTH) ? value : other_value;
 		int f2 = (numberid == NUMBER_FILTER2_LENGTH) ? value : other_value;
@@ -1502,7 +1542,6 @@ void IQ2020Component::numberAction(unsigned int numberid, int value) {
 	}
 
 	// If the command does not get confirmed, setup to try again
-	next_retry_count += SWITCH_RETRY_COUNT;
 	next_retry = ::millis() + SWITCH_RETRY_TIME;
 }
 #endif
@@ -1539,36 +1578,61 @@ void IQ2020Component::buttonAction(unsigned int buttonid) {
 #endif
 
 void IQ2020Component::setTempAction(float newtemp) {
-	//ESP_LOGD(TAG, "setTempAction: new=%f", newtemp);
-
-	if (temp_celsius) {
-		pending_temp = (std::round(newtemp * 2) / 2); // Round to the nearest .5
-	}
-	else {
-		pending_temp = std::round(esphome::celsius_to_fahrenheit(newtemp)); // Convert and round to the nearest integer
-	}
+	if (!active_ || !std::isfinite(newtemp) || !std::isfinite(target_temp) || target_temp == NOT_SET) return;
+	const float requested = temp_celsius ? std::round(newtemp * 2) / 2 : std::round(esphome::celsius_to_fahrenheit(newtemp));
+	const float minimum = temp_celsius ? (coolzone_enabled_ ? 15.5f : 26.0f) : (coolzone_enabled_ ? 60.0f : 80.0f);
+	if (requested < minimum || requested > (temp_celsius ? 40.0f : 104.0f)) return;
+	pending_temp = requested;
 	pending_temp_retry = 2;
+	temp_command_deadline_ = ::millis() + TEMP_READBACK_TIMEOUT;
+	// A newer request waits for an actual status reply to the in-flight delta.
+	if (pending_temp_cmd == NOT_SET) sendPendingTemperature();
+}
 
-	if (pending_temp_cmd == NOT_SET) { // If there are no outstanding temp commands in-flight, send one now.
-		unsigned char deltaSteps = ((temp_celsius ? 2 : 1) * (pending_temp - target_temp));
-		ESP_LOGD(TAG, "setTempAction: new=%f, target=%f, deltasteps=%d", pending_temp, target_temp, deltaSteps);
-		if (deltaSteps == 0) { pending_temp = NOT_SET; return; }
-		pending_temp_cmd = pending_temp;
-		unsigned char changeTempCmd[] = { 0x01, 0x09, 0xFF, deltaSteps };
-		sendIQ2020Command(0x01, 0x1F, 0x40, changeTempCmd, 4); // Adjust temp
+void IQ2020Component::sendPendingTemperature() {
+	if (!active_ || pending_temp == NOT_SET || !std::isfinite(target_temp) || target_temp == NOT_SET) return;
+	const int delta = (temp_celsius ? 2 : 1) * (pending_temp - target_temp);
+	if (delta == 0) { pending_temp = pending_temp_cmd = NOT_SET; pending_temp_retry = 0; return; }
+	if (delta < -128 || delta > 127) return;
+	pending_temp_cmd = pending_temp;
+	unsigned char cmd[] = { 0x01, 0x09, 0xFF, static_cast<unsigned char>(delta) };
+	sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
+	next_poll = ::millis() + 100;
+}
+
+void IQ2020Component::reconcileTemperature() {
+	if (!std::isfinite(target_temp) || target_temp == NOT_SET) return;
+	pending_temp_cmd = NOT_SET; // Only an authoritative status releases an in-flight delta.
+	if (pending_temp == NOT_SET) return;
+	if (target_temp == pending_temp || !active_ || pending_temp_retry == 0 ||
+		(int32_t)(::millis() - temp_command_deadline_) >= 0) {
+		pending_temp = NOT_SET;
+		pending_temp_retry = 0;
+		return;
 	}
+	pending_temp_retry--;
+	sendPendingTemperature();
 }
 
 // Update the state of a switch or jet from the hot tub.
-// If you set state to NOT_SET, that indicates that whatever state we wanted to go to, we got a confirmation.
+// A value-less ACK only schedules a poll.
 void IQ2020Component::setSwitchState(unsigned int switchid, int state) {
-	ESP_LOGD(TAG, "setSwitchState, switchid = %d, status = %d", switchid, state);
+	if (switchid >= SWITCHCOUNT) return;
 	if (state == NOT_SET) {
-		if (switch_pending[switchid] == NOT_SET) return;
-		state = switch_pending[switchid];
-		switch_pending[switchid] = NOT_SET;
+		// This ACK does not identify a value. Do not confirm the latest request.
+		next_poll = ::millis() + 100;
+		return;
 	}
-	if (state != switch_state[switchid]) {
+	const int maximum = switchid >= SWITCH_JETS1 && switchid <= SWITCH_JETS3 ? 2 : 1;
+	if (state < 0 || state > maximum) return;
+	const bool pending = switch_pending[switchid] != NOT_SET;
+	if (pending && switch_pending[switchid] != state && switch_retry[switchid] > 0) {
+		// Retain the last actual value for rollback while a newer request is in flight.
+		switch_state[switchid] = state;
+		return;
+	}
+	if (pending || state != switch_state[switchid]) {
+		switch_retry[switchid] = 0;
 		switch_state[switchid] = state;
 		switch_pending[switchid] = NOT_SET;
 		if (g_iq2020_switch[switchid] != NULL) { g_iq2020_switch[switchid]->publish_state(state != 0); }
@@ -1577,38 +1641,43 @@ void IQ2020Component::setSwitchState(unsigned int switchid, int state) {
 }
 
 // Update the state of a selector
-// If you set state to NOT_SET, that indicates that whatever state we wanted to go to, we got a confirmation.
+// A value-less ACK only schedules a poll.
 #ifdef USE_IQ2020_SELECT
 void IQ2020Component::setSelectState(unsigned int selectid, int state) {
-	ESP_LOGD(TAG, "setSelectState, selectid = %d, status = %d", selectid, state);
+	if (selectid >= SELECTCOUNT) return;
 	if (state == NOT_SET) {
-		if (select_pending[selectid] == NOT_SET) return;
-		state = select_pending[selectid];
-		select_pending[selectid] = NOT_SET;
+		// This ACK does not identify a value. Do not confirm the latest request.
+		next_poll = ::millis() + 100;
+		return;
 	}
-	if (state != select_state[selectid]) {
-		select_state[selectid] = state;
+	const int maximum = selectid == SELECT_AUDIO_SOURCE ? 4 : (selectid == SELECT_LIGHTS_CYCLE_SPEED ? 3 : LIGHTS_COLOR_CYCLE_OFF);
+	if (state < (selectid == SELECT_AUDIO_SOURCE ? 1 : 0) || state > maximum) return;
+	select_state[selectid] = state;
+	if (select_pending[selectid] == state) {
 		select_pending[selectid] = NOT_SET;
-		if (g_iq2020_select[selectid] != NULL) { g_iq2020_select[selectid]->publish_state_ex(state); }
+		select_retry[selectid] = 0;
 	}
+	if (g_iq2020_select[selectid] != nullptr) g_iq2020_select[selectid]->publish_state_ex(state);
 }
 #endif
 
 // Update the state of a number
-// If you set state to NOT_SET, that indicates that whatever state we wanted to go to, we got a confirmation.
+// A value-less ACK only schedules a poll.
 #ifdef USE_IQ2020_NUMBER
 void IQ2020Component::setNumberState(unsigned int numberid, int value) {
-	ESP_LOGD(TAG, "setNumberState, numberid = %d, value = %d", numberid, value);
+	if (numberid >= NUMBERCOUNT) return;
 	if (value == NOT_SET) {
-		if (number_pending[numberid] == NOT_SET) return;
-		value = number_pending[numberid];
-		number_pending[numberid] = NOT_SET;
+		// This ACK does not identify a value. Do not confirm the latest request.
+		next_poll = ::millis() + 100;
+		return;
 	}
-	if (value != number_state[numberid]) {
-		number_state[numberid] = value;
+	if (!validNumberValue(numberid, value)) return;
+	number_state[numberid] = value;
+	if (number_pending[numberid] == value) {
 		number_pending[numberid] = NOT_SET;
-		if (g_iq2020_number[numberid] != NULL) { g_iq2020_number[numberid]->publish_state(value); }
+		number_retry[numberid] = 0;
 	}
+	if (g_iq2020_number[numberid] != nullptr) g_iq2020_number[numberid]->publish_state(value);
 }
 #endif
 
