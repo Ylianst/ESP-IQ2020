@@ -17,6 +17,7 @@ CONFIG_SCHEMA = switch.switch_schema(IQ2020Switch).extend({
 }).extend({ cv.Required(CONF_SWITCH_DATAPOINT): cv.positive_int }).extend(cv.COMPONENT_SCHEMA)
 
 async def to_code(config):
+    cg.add_define("USE_IQ2020_SWITCH")
     server = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(server, config)
     await switch.register_switch(server, config)

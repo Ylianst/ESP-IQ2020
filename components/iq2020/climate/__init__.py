@@ -17,6 +17,7 @@ CONFIG_SCHEMA = climate.climate_schema(IQ2020Climate).extend({
 }).extend(cv.COMPONENT_SCHEMA)
 
 async def to_code(config):
+    cg.add_define("USE_IQ2020_CLIMATE")
     server = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(server, config)
     await climate.register_climate(server, config)

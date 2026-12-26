@@ -21,6 +21,7 @@ CONFIG_SCHEMA = fan.fan_schema(IQ2020Fan).extend({
 }).extend(cv.COMPONENT_SCHEMA)
 
 async def to_code(config) :
+	cg.add_define("USE_IQ2020_FAN")
 	server = cg.new_Pvariable(config[CONF_ID])
 	await cg.register_component(server, config)
 	await fan.register_fan(server, config)

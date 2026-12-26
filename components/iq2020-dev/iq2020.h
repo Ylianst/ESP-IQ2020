@@ -137,6 +137,7 @@ public:
 	void set_jet2_low_total_runtime_sensor(esphome::sensor::Sensor *sensor) { this->jet2_low_total_runtime_sensor_ = sensor; }
 	void set_power_on_counter_sensor(esphome::sensor::Sensor *sensor) { this->power_on_counter_sensor_ = sensor; }
 	void set_salt_content_sensor(esphome::sensor::Sensor *sensor) { this->salt_content_sensor_ = sensor; }
+	void set_salt_power_sensor(esphome::sensor::Sensor *sensor) { this->salt_power_sensor_ = sensor; }
 	void set_voltage_l1_sensor(esphome::sensor::Sensor *sensor) { this->voltage_l1_sensor_ = sensor; }
 	void set_voltage_heater_sensor(esphome::sensor::Sensor *sensor) { this->voltage_heater_sensor_ = sensor; }
 	void set_voltage_l2_sensor(esphome::sensor::Sensor *sensor) { this->voltage_l2_sensor_ = sensor; }
@@ -248,76 +249,77 @@ protected:
 	int polling_rate_;
 
 #ifdef USE_BINARY_SENSOR
-	esphome::binary_sensor::BinarySensor *connected_sensor_;
-	esphome::binary_sensor::BinarySensor *connectionkit_sensor_;
-	esphome::binary_sensor::BinarySensor *salt_boost_sensor_;
-	esphome::binary_sensor::BinarySensor *salt_confirmed_sensor_;
-	esphome::binary_sensor::BinarySensor *status_state1_;
-	esphome::binary_sensor::BinarySensor *status_state2_;
+	esphome::binary_sensor::BinarySensor *connected_sensor_{nullptr};
+	esphome::binary_sensor::BinarySensor *connectionkit_sensor_{nullptr};
+	esphome::binary_sensor::BinarySensor *salt_boost_sensor_{nullptr};
+	esphome::binary_sensor::BinarySensor *salt_confirmed_sensor_{nullptr};
+	esphome::binary_sensor::BinarySensor *status_state1_{nullptr};
+	esphome::binary_sensor::BinarySensor *status_state2_{nullptr};
 #endif
 #ifdef USE_SENSOR
-	esphome::sensor::Sensor *current_f_temp_sensor_;
-	esphome::sensor::Sensor *target_f_temp_sensor_;
-	esphome::sensor::Sensor *outlet_f_temp_sensor_;
-	esphome::sensor::Sensor *current_c_temp_sensor_;
-	esphome::sensor::Sensor *target_c_temp_sensor_;
-	esphome::sensor::Sensor *outlet_c_temp_sensor_;
-	esphome::sensor::Sensor *connection_count_sensor_;
-	esphome::sensor::Sensor *heater_total_runtime_sensor_;
-	esphome::sensor::Sensor *jets1_total_runtime_sensor_;
-	esphome::sensor::Sensor *lifetime_runtime_sensor_;
-	esphome::sensor::Sensor *jets2_total_runtime_sensor_;
-	esphome::sensor::Sensor *jets3_total_runtime_sensor_;
-	esphome::sensor::Sensor *lights_total_runtime_sensor_;
-	esphome::sensor::Sensor *circ_pump_total_runtime_sensor_;
-	esphome::sensor::Sensor *jet1_low_total_runtime_sensor_;
-	esphome::sensor::Sensor *jet2_low_total_runtime_sensor_;
-	esphome::sensor::Sensor *power_on_counter_sensor_;
-	esphome::sensor::Sensor *salt_content_sensor_;
-	esphome::sensor::Sensor *voltage_l1_sensor_;
-	esphome::sensor::Sensor *voltage_heater_sensor_;
-	esphome::sensor::Sensor *voltage_l2_sensor_;
-	esphome::sensor::Sensor *current_l1_sensor_;
-	esphome::sensor::Sensor *current_heater_sensor_;
-	esphome::sensor::Sensor *current_l2_sensor_;
-	esphome::sensor::Sensor *power_l1_sensor_;
-	esphome::sensor::Sensor *power_heater_sensor_;
-	esphome::sensor::Sensor *power_l2_sensor_;
-	esphome::sensor::Sensor *pcb_f_temperature_sensor_;
-	esphome::sensor::Sensor *pcb_c_temperature_sensor_;
-	esphome::sensor::Sensor *buttons_sensor_;
-	esphome::sensor::Sensor *logo_lights_sensor_;
-	esphome::sensor::Sensor *logo_lights_raw_sensor_;
-	esphome::sensor::Sensor *lights_intensity_sensor_;
-	esphome::sensor::Sensor *lights_intensity_underwater_sensor_;
-	esphome::sensor::Sensor *lights_intensity_bartop_sensor_;
-	esphome::sensor::Sensor *lights_intensity_pillow_sensor_;
-	esphome::sensor::Sensor *lights_intensity_exterior_sensor_;
-	esphome::sensor::Sensor *lights_color_underwater_sensor_;
-	esphome::sensor::Sensor *lights_color_bartop_sensor_;
-	esphome::sensor::Sensor *lights_color_pillow_sensor_;
-	esphome::sensor::Sensor *lights_color_exterior_sensor_;
-	esphome::sensor::Sensor *lights_main_loop_speed_sensor_;
-	esphome::sensor::Sensor *iq_va_sensor_;
-	esphome::sensor::Sensor *iq_vb_sensor_;
-	esphome::sensor::Sensor *iq_vc_sensor_;
-	esphome::sensor::Sensor *iq_orp_sensor_;
-	esphome::sensor::Sensor *iq_chlorine_sensor_;
-	esphome::sensor::Sensor *iq_ph_sensor_;
-	esphome::sensor::Sensor *iq_hoursleft_sensor_;
-	esphome::sensor::Sensor *rtc_timestamp_sensor_;
-	esphome::sensor::Sensor *coolzone_mode_raw_sensor_;
-	esphome::sensor::Sensor *coolzone_state_raw_sensor_;
-	esphome::sensor::Sensor *salt_cartridge_age_days_sensor_;
-	esphome::sensor::Sensor *salt_days_since_manual_test_sensor_;
-	esphome::sensor::Sensor *salt_generation_hours_sensor_;
-	esphome::sensor::Sensor *salt_error_code_sensor_;
+	esphome::sensor::Sensor *current_f_temp_sensor_{nullptr};
+	esphome::sensor::Sensor *target_f_temp_sensor_{nullptr};
+	esphome::sensor::Sensor *outlet_f_temp_sensor_{nullptr};
+	esphome::sensor::Sensor *current_c_temp_sensor_{nullptr};
+	esphome::sensor::Sensor *target_c_temp_sensor_{nullptr};
+	esphome::sensor::Sensor *outlet_c_temp_sensor_{nullptr};
+	esphome::sensor::Sensor *connection_count_sensor_{nullptr};
+	esphome::sensor::Sensor *heater_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *jets1_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *lifetime_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *jets2_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *jets3_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *circ_pump_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *jet1_low_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *jet2_low_total_runtime_sensor_{nullptr};
+	esphome::sensor::Sensor *power_on_counter_sensor_{nullptr};
+	esphome::sensor::Sensor *salt_content_sensor_{nullptr};
+	esphome::sensor::Sensor *salt_power_sensor_{nullptr};
+	esphome::sensor::Sensor *voltage_l1_sensor_{nullptr};
+	esphome::sensor::Sensor *voltage_heater_sensor_{nullptr};
+	esphome::sensor::Sensor *voltage_l2_sensor_{nullptr};
+	esphome::sensor::Sensor *current_l1_sensor_{nullptr};
+	esphome::sensor::Sensor *current_heater_sensor_{nullptr};
+	esphome::sensor::Sensor *current_l2_sensor_{nullptr};
+	esphome::sensor::Sensor *power_l1_sensor_{nullptr};
+	esphome::sensor::Sensor *power_heater_sensor_{nullptr};
+	esphome::sensor::Sensor *power_l2_sensor_{nullptr};
+	esphome::sensor::Sensor *pcb_f_temperature_sensor_{nullptr};
+	esphome::sensor::Sensor *pcb_c_temperature_sensor_{nullptr};
+	esphome::sensor::Sensor *buttons_sensor_{nullptr};
+	esphome::sensor::Sensor *logo_lights_sensor_{nullptr};
+	esphome::sensor::Sensor *logo_lights_raw_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_intensity_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_intensity_underwater_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_intensity_bartop_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_intensity_pillow_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_intensity_exterior_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_color_underwater_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_color_bartop_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_color_pillow_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_color_exterior_sensor_{nullptr};
+	esphome::sensor::Sensor *lights_main_loop_speed_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_va_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_vb_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_vc_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_orp_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_chlorine_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_ph_sensor_{nullptr};
+	esphome::sensor::Sensor *iq_hoursleft_sensor_{nullptr};
+	esphome::sensor::Sensor *rtc_timestamp_sensor_{nullptr};
+	esphome::sensor::Sensor *coolzone_mode_raw_sensor_{nullptr};
+	esphome::sensor::Sensor *coolzone_state_raw_sensor_{nullptr};
+	esphome::sensor::Sensor *salt_cartridge_age_days_sensor_{nullptr};
+	esphome::sensor::Sensor *salt_days_since_manual_test_sensor_{nullptr};
+	esphome::sensor::Sensor *salt_generation_hours_sensor_{nullptr};
+	esphome::sensor::Sensor *salt_error_code_sensor_{nullptr};
 #endif
 #ifdef USE_TEXT_SENSOR
-	esphome::text_sensor::TextSensor *version_sensor_;
-	esphome::text_sensor::TextSensor *rtc_datetime_sensor_;
-	esphome::text_sensor::TextSensor *salt_module_status_sensor_;
-	esphome::text_sensor::TextSensor *salt_level_friendly_sensor_;
+	esphome::text_sensor::TextSensor *version_sensor_{nullptr};
+	esphome::text_sensor::TextSensor *rtc_datetime_sensor_{nullptr};
+	esphome::text_sensor::TextSensor *salt_module_status_sensor_{nullptr};
+	esphome::text_sensor::TextSensor *salt_level_friendly_sensor_{nullptr};
 #endif
 
 	std::unique_ptr<uint8_t[]> buf_{};

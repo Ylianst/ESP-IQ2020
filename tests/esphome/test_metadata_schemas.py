@@ -22,6 +22,10 @@ class MetadataSchemaTests(unittest.TestCase):
             result['mode'] = 'text'
         return result
 
+    def test_clock_can_be_configured_without_version(self):
+        config = self.schema('text_sensor')({'rtc_datetime': {'name': 'Clock'}})
+        self.assertNotIn('versionstr', config)
+
     def test_duration_metadata_preserves_values(self):
         fields = {'iq_hoursleft': 'h', 'salt_cartridge_age_days': 'd', 'salt_days_since_manual_test': 'd', 'salt_generation_hours': 'h'}
         config = self.schema('sensor')({key: {'name': key} for key in fields})

@@ -243,6 +243,9 @@ sensor:
     # ACE/Freshwater Salt
     salt_content:
       name: Salt Level
+    # Output reported by the salt module (0–10). This sensor can be used on its own.
+    salt_power:
+      name: Salt Reported Output
     # Freshwater Salt only
     salt_days_since_manual_test:
       name: Salt Last Manual Test (Days)
@@ -500,6 +503,7 @@ text_sensor:
 
     #jacuzzi sensors 
   - platform: iq2020
+    # Omit versionstr to skip version requests at startup.
     versionstr:
       name: Version
     # Freshwater Salt only

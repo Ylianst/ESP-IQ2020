@@ -1,6 +1,10 @@
 #include "iq2020.h"
+#ifdef USE_IQ2020_FAN
 #include "fan/iq2020_fan.h"
+#endif
+#ifdef USE_IQ2020_SWITCH
 #include "switch/iq2020_switch.h"
+#endif
 #ifdef USE_IQ2020_BUTTON
 #include "button/iq2020_button.h"
 #endif
@@ -13,7 +17,9 @@
 #ifdef USE_IQ2020_NUMBER
 #include "number/iq2020_number.h"
 #endif
+#ifdef USE_IQ2020_CLIMATE
 #include "climate/iq2020_climate.h"
+#endif
 
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
@@ -27,21 +33,27 @@ static const char* TAG = "iq2020";
 
 // These globals are ugly, but I can't figure out the correct system yet.
 IQ2020Component* g_iq2020_main = NULL;
+#ifdef USE_IQ2020_SWITCH
 esphome::iq2020_switch::IQ2020Switch* g_iq2020_switch[SWITCHCOUNT];
+#endif
 #ifdef USE_IQ2020_SELECT
 esphome::iq2020_select::IQ2020Select* g_iq2020_select[SELECTCOUNT];
 #endif
 #ifdef USE_IQ2020_TEXT
 esphome::iq2020_text::IQ2020Text* g_iq2020_text[TEXTCOUNT];
 #endif
+#ifdef USE_IQ2020_FAN
 esphome::iq2020_fan::IQ2020Fan* g_iq2020_fan[FANCOUNT];
+#endif
 #ifdef USE_IQ2020_NUMBER
 esphome::iq2020_number::IQ2020Number* g_iq2020_number[NUMBERCOUNT];
 #endif
 #ifdef USE_IQ2020_BUTTON
 esphome::iq2020_button::IQ2020Button* g_iq2020_button[BUTTONCOUNT];
 #endif
+#ifdef USE_IQ2020_CLIMATE
 esphome::iq2020_climate::IQ2020Climate* g_iq2020_climate = NULL;
+#endif
 
 using namespace esphome;
 
@@ -96,9 +108,11 @@ void IQ2020Component::setup() {
 	setNumberState(NUMBER_SALT_STATUS, ace_status);
 #endif
 
+#ifdef USE_IQ2020_CLIMATE
 	// Enable coolzone modes on the climate control if configured. This runs after the climate
 	// component's own setup(), so g_iq2020_climate is available here.
 	if (coolzone_enabled_ && (g_iq2020_climate != NULL)) { g_iq2020_climate->enableCoolzone(); }
+#endif
 
 	// If configured active, hold off by starting inactive and switching active on after delay_start_ seconds.
 	if (active_ && (delay_start_ > 0)) {
@@ -604,6 +618,9 @@ int IQ2020Component::processIQ2020Command() {
 #endif
 		}
 #ifdef USE_SENSOR
+		if (this->salt_power_sensor_ && processingBuffer[7] <= 10) {
+			this->salt_power_sensor_->publish_state(processingBuffer[7]);
+		}
 		if (this->salt_cartridge_age_days_sensor_) {
 			const uint8_t cartridge_age_days = (salt_module_address == 0x29) ? processingBuffer[10] : processingBuffer[8];
 			this->salt_cartridge_age_days_sensor_->publish_state((float) cartridge_age_days);
@@ -719,9 +736,11 @@ int IQ2020Component::processIQ2020Command() {
 				if (this->coolzone_mode_raw_sensor_) this->coolzone_mode_raw_sensor_->publish_state((float)coolzone_mode);
 				if (this->coolzone_state_raw_sensor_) this->coolzone_state_raw_sensor_->publish_state((float)coolzone_state);
 #endif
+#ifdef USE_IQ2020_CLIMATE
 				if (coolzone_enabled_ && (g_iq2020_climate != NULL)) {
 					g_iq2020_climate->updateCoolzone(coolzone_mode, climateActionCode());
 				}
+#endif
 			}
 		}
 
@@ -891,6 +910,7 @@ int IQ2020Component::processIQ2020Command() {
 			pollState();
 		}
 
+#ifdef USE_IQ2020_CLIMATE
 		if ((pending_temp != NOT_SET) && (cmdlen == 9) && (processingBuffer[5] == 0x01) && (processingBuffer[6] == 0x09) && (processingBuffer[7] == 0x06)) {
 			// Confirmation that the pending temperature change command was received
 			target_temp = pending_temp_cmd;
@@ -912,6 +932,7 @@ int IQ2020Component::processIQ2020Command() {
 			}
 			next_poll = ::millis() + 5000; // Perform state polling in the next 5 seconds to update heater status.
 		}
+#endif
 
 		if (((cmdlen == 140) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x56)) || ((cmdlen == 123) && (processingBuffer[5] == 0x02) && (processingBuffer[6] == 0x55))) {
 			// This is the main status data (jets, temperature)
@@ -1021,10 +1042,12 @@ int IQ2020Component::processIQ2020Command() {
 				target_temp = _target_temp;
 				current_temp = _current_temp;
 				temp_action = (heaterActive != 0);
+#ifdef USE_IQ2020_CLIMATE
 				if (g_iq2020_climate != NULL) {
 					if (temp_celsius) { g_iq2020_climate->updateTempsC(target_temp, current_temp, climateActionCode()); }
 					else { g_iq2020_climate->updateTempsF(target_temp, current_temp, climateActionCode()); }
 				}
+#endif
 				ESP_LOGD(TAG, "Changed Current Temp: %.1f, Target Temp: %.1f, Action: %d", current_temp, target_temp, temp_action);
 			}
 
@@ -1571,8 +1594,12 @@ void IQ2020Component::setSwitchState(unsigned int switchid, int state) {
 	if (state != switch_state[switchid]) {
 		switch_state[switchid] = state;
 		switch_pending[switchid] = NOT_SET;
+#ifdef USE_IQ2020_SWITCH
 		if (g_iq2020_switch[switchid] != NULL) { g_iq2020_switch[switchid]->publish_state(state != 0); }
+#endif
+#ifdef USE_IQ2020_FAN
 		if ((switchid >= SWITCH_JETS1) && (switchid <= SWITCH_JETS3) && (g_iq2020_fan[switchid - SWITCH_JETS1] != NULL)) { g_iq2020_fan[switchid - SWITCH_JETS1]->updateState(state); }
+#endif
 	}
 }
 

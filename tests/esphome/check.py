@@ -36,7 +36,8 @@ def configs():
         'iq-ph-only': {'sensor': [{'platform': 'iq2020', 'iq_ph': {'name': 'pH'}}]},
         'controls': control,
         'select-without-number': {'select': select},
-        'full': {**control, 'sensor': chemistry,
+        'full': {**control,
+                 'sensor': [{**chemistry[0], 'salt_power': {'name': 'Salt reported output'}}],
                  'number': control['number'] + [{'platform': 'iq2020', 'name': 'Filter 1', 'datapoint': 11}, {'platform': 'iq2020', 'name': 'Filter 2', 'datapoint': 12}],
                  'switch': control['switch'] + [{'platform': 'iq2020', 'name': 'Economy', 'datapoint': 11}],
                  'select': select + [
