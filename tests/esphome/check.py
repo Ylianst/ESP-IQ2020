@@ -22,7 +22,7 @@ def classify(name, stage, result):
 def configs():
     chemistry = [{'platform': 'iq2020', 'iq_chlorine': {'name': 'Chlorine'}, 'iq_ph': {'name': 'pH'}, 'iq_hoursleft': {'name': 'IQ hours'}}]
     control = {
-        'number': [{'platform': 'iq2020', 'name': 'Salt output', 'datapoint': 5}],
+        'number': [{'platform': 'iq2020', 'name': 'Salt output', 'datapoint': 5, 'maximum': 10}],
         'switch': [{'platform': 'iq2020', 'name': 'Boost', 'datapoint': 8}],
         'fan': [{'platform': 'iq2020', 'name': 'Jets', 'datapoint': 0, 'speeds': 2}],
         'climate': [{'platform': 'iq2020', 'name': 'Temperature', 'celsius': False}],
@@ -37,7 +37,7 @@ def configs():
         'controls': control,
         'select-without-number': {'select': select},
         'full': {**control, 'sensor': chemistry,
-                 'number': control['number'] + [{'platform': 'iq2020', 'name': 'Filter 1', 'datapoint': 11}, {'platform': 'iq2020', 'name': 'Filter 2', 'datapoint': 12}],
+                 'number': control['number'] + [{'platform': 'iq2020', 'name': 'Filter 1', 'datapoint': 11, 'maximum': 120}, {'platform': 'iq2020', 'name': 'Filter 2', 'datapoint': 12}],
                  'switch': control['switch'] + [{'platform': 'iq2020', 'name': 'Economy', 'datapoint': 11}],
                  'select': select + [
                      {'platform': 'iq2020', 'name': 'Solid colors', 'datapoint': 1, 'options': ['Violet', 'Blue', 'Cyan', 'Green', 'White', 'Yellow', 'Red']},
@@ -46,7 +46,9 @@ def configs():
                      {'platform': 'iq2020', 'name': 'Cycle speed', 'datapoint': 5}],
                  'text_sensor': [{'platform': 'iq2020', 'versionstr': {'name': 'Version'}, 'salt_module_status': {'name': 'Salt status'}}],
                  'text': [{'platform': 'iq2020', 'name': 'Song', 'datapoint': 0, 'mode': 'text'}],
-                 'button': [{'platform': 'iq2020', 'name': 'Confirm test', 'datapoint': 2}],
+                 'button': [{'platform': 'iq2020', 'name': 'Confirm test', 'datapoint': 2},
+                            {'platform': 'iq2020', 'name': 'Reboot Controller', 'datapoint': 3,
+                             'entity_category': 'config', 'disabled_by_default': True}],
                  'binary_sensor': [{'platform': 'iq2020', 'salt_level_confirmed': {'name': 'Confirmed'}}]},
     }
 

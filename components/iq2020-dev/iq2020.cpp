@@ -69,6 +69,24 @@ static const char *salt_level_friendly_text(int salt_level) {
 	return "red-high";
 }
 
+void IQ2020Component::set_active(bool active) {
+	this->active_ = active;
+	activate_at_ = 0;
+	if (!active) {
+		for (unsigned i = 0; i < SWITCHCOUNT; i++) { switch_pending[i] = NOT_SET; switch_retry[i] = 0; }
+#ifdef USE_IQ2020_SELECT
+		for (unsigned i = 0; i < SELECTCOUNT; i++) { select_pending[i] = NOT_SET; select_retry[i] = 0; }
+		for (auto &request : lights_cycle_request) request = 0;
+#endif
+#ifdef USE_IQ2020_NUMBER
+		for (unsigned i = 0; i < NUMBERCOUNT; i++) { number_pending[i] = NOT_SET; number_retry[i] = 0; }
+#endif
+		pending_temp = pending_temp_cmd = NOT_SET;
+		pending_temp_retry = 0;
+	}
+	setSwitchState(SWITCH_ACTIVE, active_);
+}
+
 void IQ2020Component::setup() {
 	for (int i = 0; i < SWITCHCOUNT; i++) { switch_state[i] = switch_pending[i] = NOT_SET; }
 #ifdef USE_IQ2020_SELECT
@@ -151,12 +169,13 @@ void IQ2020Component::loop() {
 			else { switch_pending[i] = NOT_SET; switch_retry[i] = 0; setSwitchState(i, switch_state[i]); }
 		}
 #ifdef USE_IQ2020_SELECT
-		for (unsigned i = 0; i < SELECTCOUNT; i++) {
+		for (unsigned i = SELECT_LIGHTS1_COLOR; i < SELECTCOUNT; i++) {
 			if (select_pending[i] == NOT_SET) continue;
 			// Relative light commands need a fresh status before another step.
-			if (active_ && i != SELECT_AUDIO_SOURCE && (int32_t)(now - select_deadline[i]) < 0) continue;
-			if (active_ && i == SELECT_AUDIO_SOURCE && select_retry[i] > 0) selectAction(i, select_pending[i], true);
-			else { select_pending[i] = NOT_SET; select_retry[i] = 0; setSelectState(i, select_state[i]); }
+			if (active_ && (int32_t)(now - select_deadline[i]) < 0) continue;
+			select_pending[i] = NOT_SET;
+			select_retry[i] = 0;
+			setSelectState(i, select_state[i]);
 		}
 #endif
 #ifdef USE_IQ2020_NUMBER
@@ -194,6 +213,26 @@ void IQ2020Component::loop() {
 	}
 
 	bool iq_retry_due = active_ && (got_iq_data == 3) && ((now - last_iq_poll) >= (this->polling_rate_ * 1000UL));
+#ifdef USE_IQ2020_SELECT
+	// General status omits the audio source. Read it explicitly after a write,
+	// even if startup discovery has finished or the command ACK was lost.
+	if (select_pending[SELECT_AUDIO_SOURCE] != NOT_SET) {
+		if (!active_ || (int32_t)(now - select_deadline[SELECT_AUDIO_SOURCE]) >= 0) {
+			select_pending[SELECT_AUDIO_SOURCE] = NOT_SET;
+			select_retry[SELECT_AUDIO_SOURCE] = 0;
+		} else if (!iq_retry_due && select_retry[SELECT_AUDIO_SOURCE] && (int32_t)(now - audio_readback_at_) >= 0) {
+			// Leave room for replies to a pin-triggered poll or an IQ discovery request.
+			if (trigger_poll_pin_ && (uint32_t)(now - last_pin_check_time) < 100) return;
+			if (got_iq_data > 0 && got_iq_data <= 3 && (uint32_t)(now - last_iq_poll) < 1000) return;
+			unsigned char cmd[] = { 0x19, 0x01 };
+			sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
+			select_retry[SELECT_AUDIO_SOURCE]--;
+			audio_readback_at_ = now + 1000;
+			if ((int32_t)(next_poll - now) < 100) next_poll = now + 100;
+			return;
+		}
+	}
+#endif
 	if ((next_poll < now) || iq_retry_due) { next_poll = now + 5000; pollState(); }
 }
 
@@ -1309,7 +1348,7 @@ void IQ2020Component::selectAction(unsigned int selectid, int state, bool retry)
 	if (state < minimum || state > maximum) return;
 	if (selectid >= SELECT_LIGHTS1_COLOR && selectid <= SELECT_LIGHTS4_COLOR && select_state[selectid] == NOT_SET) return;
 	if (retry) {
-		if (select_retry[selectid] == 0 || (selectid != SELECT_AUDIO_SOURCE && (int32_t)(::millis() - select_deadline[selectid]) >= 0)) { select_pending[selectid] = NOT_SET; return; }
+		if (select_retry[selectid] == 0 || (int32_t)(::millis() - select_deadline[selectid]) >= 0) { select_pending[selectid] = NOT_SET; return; }
 		select_retry[selectid]--;
 	} else {
 		select_retry[selectid] = SWITCH_RETRY_COUNT;
@@ -1320,9 +1359,10 @@ void IQ2020Component::selectAction(unsigned int selectid, int state, bool retry)
 	case SELECT_AUDIO_SOURCE: // Audio Source
 	{
 		select_pending[SELECT_AUDIO_SOURCE] = state;
+		audio_readback_at_ = ::millis() + 100;
 		unsigned char cmd[] = { 0x19, 0x00, 0x03, (unsigned char)state, 0x00 };
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Change audio source
-		break;
+		return;
 	}
 	case SELECT_LIGHTS_CYCLE_SPEED: // Lights cycle speed
 	{
@@ -1383,8 +1423,6 @@ void IQ2020Component::selectAction(unsigned int selectid, int state, bool retry)
 		return; // Don't do the normal retry logic.
 	}
 	}
-	// If the command does not get confirmed, setup to try again
-	next_retry = ::millis() + SWITCH_RETRY_TIME;
 }
 #endif
 
@@ -1710,8 +1748,9 @@ void IQ2020Component::pollState() {
 	}
 
 #ifdef USE_IQ2020_SELECT
-	// If we don't have the audio status, fetch it now.
-	if ((got_audio_data < 3) && (select_state[SELECT_AUDIO_SOURCE] == NOT_SET || switch_state[SWITCH_AUDIO_POWER] == NOT_SET)) {
+	// A pending source change already has its own status queries.
+	if (got_audio_data < 3 && select_pending[SELECT_AUDIO_SOURCE] == NOT_SET &&
+		(select_state[SELECT_AUDIO_SOURCE] == NOT_SET || switch_state[SWITCH_AUDIO_POWER] == NOT_SET)) {
 		ESP_LOGD(TAG, "Poll Audio");
 		got_audio_data++;
 		unsigned char cmd[] = { 0x19, 0x01 };

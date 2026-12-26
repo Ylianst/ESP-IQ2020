@@ -67,6 +67,7 @@ public:
     int lights_cycle_on[4] = {}, lights_cycle_speed[4] = {}, lights_color_raw[4] = {1,1,1,1};
     int lights_cycle_request[4] = {}, lights_cycle_frozen[4] = {};
     unsigned char processingBuffer[256] = {};
+    uint32_t audio_readback_at_ = 0;
     unsigned long next_poll = 0, next_retry = 0;
     int cmdlen = 140, ace_status = 0;
     bool active_ = true;
@@ -359,6 +360,7 @@ def polling_harness(component):
 #define ESP_LOGW(...)
 #define ESP_LOGE(...)
 #define USE_TEXT_SENSOR
+#define USE_IQ2020_SELECT
 unsigned long clock_ms = 1000;
 unsigned long millis() { return clock_ms; }
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
@@ -399,6 +401,9 @@ public:
     unsigned long connectionKit = 1, last_pin_check_time = 0;
     int switch_pending[SWITCHCOUNT], switch_state[SWITCHCOUNT] = {};
     uint8_t switch_retry[SWITCHCOUNT] = {};
+    int got_audio_data = 5, select_pending[SELECTCOUNT], select_state[SELECTCOUNT] = {};
+    uint8_t select_retry[SELECTCOUNT] = {};
+    uint32_t audio_readback_at_ = 0, select_deadline[SELECTCOUNT] = {};
     int pending_temp = NOT_SET, pending_temp_cmd = NOT_SET, pending_temp_retry = 0;
     unsigned long temp_command_deadline_ = 0;
     std::string versionstr;
@@ -407,6 +412,7 @@ public:
     std::vector<std::vector<unsigned char>> received;
     IQ2020Component(Stream *stream) : stream_(stream) {
         std::fill_n(switch_pending, SWITCHCOUNT, NOT_SET);
+        std::fill_n(select_pending, SELECTCOUNT, NOT_SET);
     }
     void accept() {}
     void read() {}
@@ -414,6 +420,7 @@ public:
     void write() {}
     void cleanup() {}
     void setSwitchState(int, bool) {}
+    void setSelectState(int, int) {}
     void set_active(bool value) { active_ = value; }
     void switchAction(int, int, bool) {}
     void loop();
@@ -493,6 +500,44 @@ void retry() {
     require(stream.iq_count() == 6, "Retry interval must support custom rates and clock wraparound");
 #endif
 }
+void audioReadback() {
+    Stream stream;
+    IQ2020Component c(&stream);
+    c.select_pending[SELECT_AUDIO_SOURCE] = 4;
+    c.select_retry[SELECT_AUDIO_SOURCE] = SWITCH_RETRY_COUNT;
+    c.select_deadline[SELECT_AUDIO_SOURCE] = 4900;
+    c.audio_readback_at_ = 0;
+    c.next_poll = UINT32_MAX;
+    clock_ms = UINT32_MAX; c.loop();
+    require(stream.sent.empty(), "No early readback before rollover");
+    clock_ms = 0; c.loop();
+    require(stream.sent.size() == 1 && stream.sent.back()[5] == 0x19 && stream.sent.back()[6] == 0x01,
+            "Explicit status query wins over a due general poll after discovery");
+    // Startup discovery must not issue a second audio query for a pending request.
+    c.got_audio_data = 0;
+    c.select_state[SELECT_AUDIO_SOURCE] = NOT_SET;
+    clock_ms = 99; c.loop();
+    require(stream.sent.size() == 1, "Leave time for audio status");
+    clock_ms = 101; c.loop();
+    require(stream.sent.size() == 2 && stream.sent.back()[5] == 2, "Resume deferred general poll");
+    require(c.got_audio_data == 0, "Pending readback must preserve discovery attempts");
+    c.got_audio_data = 5;
+#ifdef USE_SENSOR
+    Sensor sensor;
+    c.iq_ph_sensor_ = &sensor;
+    c.got_iq_data = 3;
+    c.last_iq_poll = 0;
+    c.polling_rate_ = 5;
+    c.select_deadline[SELECT_AUDIO_SOURCE] = 7500;
+    clock_ms = 5000; c.loop();
+    require(stream.sent.size() == 3 && stream.iq_count() == 1, "IQ retry retains priority");
+    clock_ms = 5999; c.loop();
+    require(stream.sent.size() == 3 && c.select_retry[SELECT_AUDIO_SOURCE] == SWITCH_RETRY_COUNT - 1,
+            "Deferring audio must preserve its readback budget");
+    clock_ms = 6000; c.loop();
+    require(stream.sent.size() == 4 && stream.sent.back()[5] == 0x19, "Resume audio after IQ");
+#endif
+}
 void receive() {
     Stream stream;
     IQ2020Component c(&stream);
@@ -512,6 +557,7 @@ int main(int argc, char **argv) {
         std::string name = argv[1];
         if (name == "startup") startup();
         else if (name == "retry") retry();
+        else if (name == "audio-readback") audioReadback();
         else if (name == "receive") receive();
         else throw std::runtime_error("Unknown test case");
     } catch (const std::exception &error) {
@@ -561,6 +607,9 @@ class PollingTests(unittest.TestCase):
 
     def test_unanswered_iq_retries_without_starving_general_polling(self):
         self.run_case("retry")
+
+    def test_audio_readback_after_discovery_and_rollover(self):
+        self.run_case("audio-readback")
 
     def test_batched_and_fragmented_receive_compaction(self):
         self.run_case("receive")

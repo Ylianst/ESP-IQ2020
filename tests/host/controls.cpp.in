@@ -1,4 +1,4 @@
-// Only ESPHome/hardware boundaries are stubbed. Methods are inserted from source.py.
+// Only ESPHome/hardware boundaries are stubbed. Methods are inserted from controls.py.
 #include <iostream>
 #include <vector>
 #include <algorithm>
@@ -65,6 +65,9 @@ public:
   BinarySensor *salt_boost_sensor_=&boost, *connectionkit_sensor_=nullptr;
   void setAudioButton(int) {}
   void saltFrame(unsigned char *processingBuffer, int cmdlen);
+  void audioFrame(unsigned char *processingBuffer, int cmdlen);
+  uint32_t audio_readback_at_=0;
+  int got_audio_data=5;
   uint8_t number_retry[NUMBERCOUNT]{},switch_retry[SWITCHCOUNT]{},select_retry[SELECTCOUNT]{};
   unsigned long number_deadline[NUMBERCOUNT]{},select_deadline[SELECTCOUNT]{},temp_command_deadline_=0;
   unsigned long next_retry=0,next_poll=10000000,activate_at_=0,connectionKit=1,last_pin_check_time=0;
@@ -77,6 +80,7 @@ public:
   IQ2020Component(){std::fill_n(number_pending,NUMBERCOUNT,NOT_SET);std::fill_n(number_state,NUMBERCOUNT,NOT_SET);std::fill_n(switch_pending,SWITCHCOUNT,NOT_SET);std::fill_n(select_pending,SELECTCOUNT,NOT_SET);std::fill_n(select_state,SELECTCOUNT,NOT_SET);}
   void accept(){} void read(){} void flush(){} void write(){} void cleanup(){} void pollState(){}
   void set_active(bool); int climateActionCode(){return 0;}
+  void buttonAction(unsigned int);
   void setSwitchState(unsigned int,int);
   void numberAction(unsigned int,int,bool=false); void setNumberState(unsigned int,int); void loop();
   void switchAction(unsigned int,int,bool=false); void setTempAction(float); void acknowledgeTemperature();
@@ -131,6 +135,52 @@ int main(int argc,char**argv){
     n.control(45);
     n.number_id=NUMBER_FILTER2_LENGTH;
     n.control(150);
+  }
+  else if(mode=="reboot" || mode=="reboot_inactive") {
+    c.active_=mode=="reboot";
+    c.buttonAction(3);
+    for(int i=0;i<4;i++){fake_millis+=201;c.loop();}
+  }
+  else if(mode=="invalid_button") c.buttonAction(4);
+  else if(mode=="limit_salt") {n.maximum=5;n.control(8);}
+  else if(mode=="limit_zero") {n.maximum=10;n.control(0);}
+  else if(mode=="limit_default") {n.maximum=0;n.control(10);}
+  else if(mode=="limit_invalid") {n.maximum=5;n.control(11);n.control(7.5);}
+  else if(mode=="limit_volume") {n.number_id=NUMBER_AUDIO_VOLUME;n.maximum=75;n.control(92);}
+  else if(mode=="limit_treble") {n.number_id=NUMBER_AUDIO_TREBLE;n.maximum=2;n.control(-4);}
+  else if(mode=="limit_light") {c.number_state[7]=1;n.number_id=7;n.maximum=3;n.control(5);}
+  else if(mode=="limit_filter" || mode=="limit_step") {
+    c.setNumberState(NUMBER_FILTER2_LENGTH,30);
+    n.number_id=NUMBER_FILTER1_LENGTH;
+    n.maximum=120;
+    n.control(mode=="limit_filter" ? 300 : 135);
+  }
+  else if(mode.rfind("audio_",0)==0) {
+    IQ2020Select source;
+    g_iq2020_select[SELECT_AUDIO_SOURCE]=&source;
+    c.setSelectState(SELECT_AUDIO_SOURCE,1);
+    c.selectAction(SELECT_AUDIO_SOURCE,3);
+    unsigned char ack[9]={0x1C,0x1F,1,3,0x80,0x19,0,6};
+    unsigned char status[19]={0x1C,0x1F,1,13,0x80,0x19,1,1,20};
+    if(mode!="audio_lost") c.audioFrame(ack,9);
+    if(source.shown!=1 || c.select_pending[0]!=3 || c.stream.packets.size()!=1) return 6;
+    if(mode=="audio_passive") c.set_active(false);
+    if(mode=="audio_immediate") {status[14]=3;c.audioFrame(status,19);}
+    for(int i=0;i<55;i++){
+      fake_millis+=100;
+      c.loop();
+      if(mode=="audio_delayed" && i==0){
+        status[14]=2;
+        c.audioFrame(status,19);
+        if(source.shown!=2 || c.select_pending[0]!=3) return 7;
+      }
+      if(mode=="audio_delayed" && i==11){status[14]=3;c.audioFrame(status,19);}
+    }
+    for(size_t i=1;i<c.stream.packets.size();i++){
+      auto &p=c.stream.packets[i];
+      if(p.size()!=8 || p[5]!=0x19 || p[6]!=1) return 8;
+    }
+    if(c.select_pending[0]!=NOT_SET || source.shown!=((mode=="audio_delayed" || mode=="audio_immediate") ? 3 : 1)) return 9;
   }
   else if(mode=="normal") n.control(4);
   else if(mode=="retry") {n.control(4);for(int i=0;i<3;i++){fake_millis+=201;c.loop();}}

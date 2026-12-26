@@ -1,6 +1,14 @@
 # Control and optional-platform validation
 
-## Refresh against upstream `9f83ba3`
+## Control compatibility
+
+The host tests verify the four audio labels in both directions and exercise
+delayed, missing and mismatched replies after audio discovery. They also check
+the bytes sent for capped salt, volume and filter requests, including zero
+salt output. The full example compiles with an optional, disabled controller
+reboot button (datapoint 3).
+
+## Earlier refresh against upstream `9f83ba3`
 
 The refreshed branch retains upstream IQ retries, lighting cycle behavior and
 filter and economy controls. Physical salt requests and transmission echoes
@@ -16,7 +24,7 @@ An unchanged or value-less controller reply can incorrectly settle a newer reque
 
 - Validate platform datapoints, speed counts, runtime requests and received control values before indexing or calculating relative steps. Reject unsupported fan datapoint 3, whose previous arithmetic route reaches salt boost.
 - Publish reported number/select values, retain a differing newer target, and treat value-less ACKs as a reason to poll rather than confirmation of the latest request.
-- Allow three additional control attempts; relative light retries require feedback and expire after five seconds. Temperature requests allow two further readback-driven attempts and expire after 15 seconds. Disabling active mode clears queued intent.
+- Allow up to three retries for switches and absolute numbers. Relative light retries require feedback and expire after five seconds. Temperature requests allow two further readback-driven attempts and expire after 15 seconds. Disabling active mode clears queued intent.
 - Preserve omitted fields in partial fan calls; allow output zero through the existing FreshWater and ACE routes.
 - Guard optional platform dependencies, initialize optional sensor pointers, implement read-only `sensor.salt_power`, make version text optional, discover IQ for any configured IQ measurement, and preserve discovery attempts during startup delay/passive mode.
 
@@ -29,12 +37,26 @@ Optional-platform fixes are included because they guard the same state-publicati
 - Eight ESP32/M5Stack Atom firmware configurations compile with ESPHome 2026.10.2 / ESP-IDF: minimal, chemistry, text-only, salt-sensor, pH-only, controls, select-without-number and full.
 - Tested independently against upstream `305ced65d0dc71cdd61ae14b9f30874fb474e704`. CI definitions are included; these are local results, not a claim of GitHub-hosted success.
 
+## Live salt output validation
+
+On a Hot Spring Aria with an IQ2020 controller, an M5Stack Atom running
+ESPHome 2026.12.2 and fork commit `1fb3a04` reported Salt Power **1 → 0 → 1**.
+With emulation off, the setting held at 0 for 5 min 41 s until manually
+restored to 1. It stayed at 1 for the remaining 1 min 24 s. Home Assistant
+recorded only those two transitions. Salt Boost stayed off and the salt
+error code stayed at 0.
+
+The [live test](https://github.com/Ylianst/ESP-IQ2020/pull/136#issuecomment-8056684149)
+verified the setting on one installation. It did not measure chlorine
+production or establish compatibility with every FreshWater or ACE module.
+The [issue report](https://github.com/Ylianst/ESP-IQ2020/issues/149)
+describes the original reversion to 1.
+
 ## Remaining hardware validation
 
-- **Salt output zero remains pending physical acceptance** on FreshWater and ACE modules. Tests prove the outgoing routes/checksums, not panel/module acceptance.
 - Check actual readback cadence, rapid changes, delayed/duplicate ACKs, packet loss and reconnects on real controllers. The protocol provides no sequence number for distinguishing arbitrary stale reports; the chosen retry/deadline values need field validation.
 - Verify all installed jets, single/two-speed fan calls, light zones and CoolZone/native temperature bounds. UI confirmation may take longer because number/select state follows reports.
-- Confirm optional entities and startup discovery in Home Assistant. No live HA, spa connection or firmware upload was used.
+- Confirm optional entities and startup discovery in Home Assistant.
 
 
 ## Reproduce
@@ -59,8 +81,6 @@ maintained/legacy production files match the reviewed complete implementation
 (byte-for-byte except for a C++ helper relocation and comments). The source
 checkout and its uncommitted changes were preserved.
 
-Companion drafts: [protocol safety #135](https://github.com/Ylianst/ESP-IQ2020/pull/135),
+Related changes include [protocol safety #135](https://github.com/Ylianst/ESP-IQ2020/pull/135),
 [control/platform #136](https://github.com/Ylianst/ESP-IQ2020/pull/136), and
-[metadata #137](https://github.com/Ylianst/ESP-IQ2020/pull/137). Each targets upstream
-`main` independently; shared test helpers are identical additions. Hardware
-validation above remains pending even when local or hosted checks pass.
+[metadata #137](https://github.com/Ylianst/ESP-IQ2020/pull/137).
