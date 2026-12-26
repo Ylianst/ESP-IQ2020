@@ -212,6 +212,12 @@ button:
   - platform: iq2020
     name: Confirm Salt Level
     datapoint: 2
+  - platform: iq2020
+    # Reboots the hot tub controller (system reset, command 0273).
+    # Can be used to leave service mode.
+    name: Reboot Controller
+    entity_category: config
+    datapoint: 3
     
 binary_sensor:    
   - platform: status

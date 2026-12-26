@@ -70,10 +70,11 @@
 #define NUMBER_LIGHTS4_INTENSITY 10    // Exterior lights intensity (0 to 5)
 #define NUMBER_FILTER1_LENGTH 11       // Filter cycle 1 (F1) length in minutes (0 to 360, steps of 30)
 #define NUMBER_FILTER2_LENGTH 12       // Filter cycle 2 (F2) length in minutes (0 to 360, steps of 30)
-#define BUTTONCOUNT 3
+#define BUTTONCOUNT 4
 #define BUTTON_SALT_TEST 0
 #define BUTTON_RESET_CARTRIDGE 1
 #define BUTTON_CONFIRM_MANUAL_TEST 2
+#define BUTTON_REBOOT_CONTROLLER 3
 
 // Coolzone heat pump modes (data byte 'aa' of command 0x1D07)
 #define COOLZONE_MODE_HEAT_BOOST 0x00

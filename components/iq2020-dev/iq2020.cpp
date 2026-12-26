@@ -1544,6 +1544,12 @@ void IQ2020Component::buttonAction(unsigned int buttonid) {
 		cmd[8] = 0x01; // 01 01 FF FF
 		sendIQ2020Command(0x29, 0x01, 0x40, cmd, sizeof(cmd));
 		break;
+	case BUTTON_REBOOT_CONTROLLER: {
+		// System reset (0273), see "IQ2020 Reboot Command" in documentation/protocol.md: 01 1F 40 0273 3487E5
+		unsigned char rebootCmd[] = { 0x02, 0x73, 0x34, 0x87, 0xE5 };
+		sendIQ2020Command(0x01, 0x1F, 0x40, rebootCmd, sizeof(rebootCmd));
+		break;
+	}
 	default:
 		return;
 	}
