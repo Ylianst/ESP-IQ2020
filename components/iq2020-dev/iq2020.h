@@ -59,7 +59,7 @@
 #define NUMBER_AUDIO_BASS 2            // Audio base (-5 to 5)
 #define NUMBER_AUDIO_BALANCE 3         // Audio balance (-5 to 5)
 #define NUMBER_AUDIO_SUBWOOFER 4       // Audio subwoofer (0 to 11) - "This one goes to 11".
-#define NUMBER_SALT_POWER 5            // ACE/Freshwater Salt System Power Level (0 to 7)
+#define NUMBER_SALT_POWER 5            // ACE/Freshwater Salt System Power Level (0 to 10)
 #define NUMBER_SALT_STATUS 6           // ACE Status (0 to 15)
 #define NUMBER_LIGHTS1_INTENSITY 7     // Underwater lights intensity (0 to 5)
 #define NUMBER_LIGHTS2_INTENSITY 8     // Bartop lights intensity (0 to 5)

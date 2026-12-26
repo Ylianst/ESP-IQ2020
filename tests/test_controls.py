@@ -231,6 +231,19 @@ void frozenPanel() {
                 "Selecting a solid color must stop a running cycle before restoring its base color");
     }
 }
+#ifdef USE_IQ2020_NUMBER
+void saltPower() {
+    for (int address : {0x29, 0x24}) {
+        IQ2020Component c;
+        c.salt_module_address = address;
+        for (int value : {1, 0, 1, 10, -1, 11}) c.numberAction(NUMBER_SALT_POWER, value);
+        require(c.sent.size() == 4, "Salt power must accept 0 through 10 only");
+        std::vector<int> levels;
+        for (const auto &cmd : c.sent) levels.push_back(cmd.at(address == 0x29 ? 2 : 3));
+        require(levels == std::vector<int>({1, 0, 1, 10}), "Wrong salt power on the wire");
+    }
+}
+#endif
 void filters() {
     IQ2020Component c;
     c.processingBuffer[123]=44;
@@ -262,6 +275,9 @@ int main(int argc,char** argv) {
         else if (name=="speed-only") speedOnly();
         else if (name=="layouts") layouts();
         else if (name=="frozen-panel") frozenPanel();
+#ifdef USE_IQ2020_NUMBER
+        else if (name=="salt-power") saltPower();
+#endif
         else if (name=="filters") filters();
         else throw std::runtime_error("Unknown test case");
     } catch (const std::exception& error) {
@@ -318,6 +334,9 @@ class ControlTests(unittest.TestCase):
 
     def test_panel_colors_clear_frozen_state(self):
         self.run_case("frozen-panel")
+
+    def test_salt_power_range_on_both_routes(self):
+        self.run_case("salt-power")
 
     def test_filter_and_economy_status_without_sensors(self):
         self.run_case("filters", economy=True)

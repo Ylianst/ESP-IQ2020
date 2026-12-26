@@ -1438,7 +1438,7 @@ void IQ2020Component::numberAction(unsigned int numberid, int value) {
 	}
 	case NUMBER_SALT_POWER:
 	{
-		if (value < 1 || value > 10) return;
+		if (value < 0 || value > 10) return;
 		number_pending[NUMBER_SALT_POWER] = value;
 		if (salt_module_address == 0x29) {
 			unsigned char cmd[] = { 0x1E, 0x01, (unsigned char)value, 0x02, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
