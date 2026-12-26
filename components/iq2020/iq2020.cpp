@@ -767,7 +767,7 @@ int IQ2020Component::processIQ2020Command() {
 #endif
 
 		// Confirmation that a Jets command was received which includes new state
-		if ((cmdlen == 9) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] >= 0x02) && (processingBuffer[6] <= 0x05)) {
+		if ((cmdlen == 9) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] >= 0x02) && (processingBuffer[6] <= 0x04)) {
 			setSwitchState(processingBuffer[6] + 3, processingBuffer[7]);
 		}
 

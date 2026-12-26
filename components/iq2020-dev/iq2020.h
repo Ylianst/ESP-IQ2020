@@ -23,11 +23,10 @@
 
 #define IQ202BUFLEN 512
 #define IQ2020OUTBUFLEN 64
-#define FANCOUNT 4
+#define FANCOUNT 3
 #define FAN_JETS1 0
 #define FAN_JETS2 1
 #define FAN_JETS3 2
-#define FAN_JETS4 3
 #define SWITCHCOUNT 12
 #define SWITCH_RETRY_COUNT 3
 #define SWITCH_RETRY_TIME 200

@@ -650,3 +650,15 @@ text_sensor:
 ![image](https://github.com/Ylianst/ESP-IQ2020/assets/1319013/c5b25972-1409-4477-964a-1dc21645407e)
 
 ![image](https://github.com/Ylianst/ESP-IQ2020/assets/1319013/1561b409-8329-48f7-a581-f6841265b1d5)
+
+## Control limits
+
+Fan datapoints 0, 1 and 2 address Jets 1, 2 and 3. Set `speeds` to 1 or 2.
+Remove any fan at datapoint 3 before upgrading. The controller uses the next
+switch ID for Salt Boost, so a fourth fan could accidentally operate that switch.
+
+For numbers, omit `maximum` or set it to 0 to keep the native limit. A positive
+cap limits outgoing writes. For example, Salt Power with `maximum: 5` sends 5
+when you request 8. Volume supports a cap up to 100, Salt Power up to 10,
+and light intensity up to 5. Filter cycle caps must be multiples of 30 minutes
+up to 360. Correct any invalid caps reported during configuration validation.

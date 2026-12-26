@@ -16,8 +16,8 @@ IQ2020Fan = iq2020_fan_ns.class_('IQ2020Fan', fan.Fan, cg.Component)
 CONFIG_SCHEMA = fan.fan_schema(IQ2020Fan).extend({
 	cv.GenerateID() : cv.declare_id(IQ2020Fan)
 }).extend({
-	cv.Required(CONF_FAN_DATAPOINT) : cv.positive_int,
-	cv.Required(CONF_FAN_SPEEDS) : cv.positive_int
+	cv.Required(CONF_FAN_DATAPOINT) : cv.int_range(min=0, max=2),
+	cv.Required(CONF_FAN_SPEEDS) : cv.int_range(min=1, max=2)
 }).extend(cv.COMPONENT_SCHEMA)
 
 async def to_code(config) :

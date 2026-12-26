@@ -21,7 +21,7 @@ jobs:
           cache-dependency-path: requirements-test.txt
       - run: python -m unittest discover -s tests -v
       - run: pip install -r requirements-test.txt
-      - run: python tests/esphome/test_metadata_schemas.py -v
+      - run: python -m unittest discover -s tests/esphome -v
       - run: python tests/esphome/check.py --stage compile --case "${{ matrix.config }}"
       - uses: actions/upload-artifact@v4
         if: always()
