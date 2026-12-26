@@ -87,6 +87,15 @@ public:
     void numberAction(unsigned int,int);
     void setNumberState(unsigned int,int);
 #endif
+    struct BoostSensor {
+        int reported = NOT_SET;
+        void publish_state(bool value) { reported = value; }
+    } boost, *salt_boost_sensor_ = &boost;
+    int salt_power = NOT_SET, salt_content = NOT_SET;
+    bool ace_emulation_ = false, freshwater_emulation_ = false;
+    unsigned char ace_flags = 1;
+    void setAudioButton(int) {}
+    void saltFrame();
     void status();
     void filterStatus();
     void apply() {
@@ -120,12 +129,60 @@ public:
     for name in ("numberAction", "setNumberState"):
         code += method(source, "void IQ2020Component::" + name + "(") + "\n"
     code += "#endif\n"
+    salt_start = source.index("const auto reportSaltPower")
+    audio_start = source.index("if ((cmdlen == 9) && (processingBuffer[5] == 0x19)", salt_start)
+    code += "#define USE_BINARY_SENSOR\nvoid IQ2020Component::saltFrame() {\n"
+    code += source[salt_start:audio_start]
+    code += method(source, "if ((cmdlen == 26) && (processingBuffer[5] == 0x1E)")
+    code += "\n}\n}\n#undef USE_BINARY_SENSOR\n"
     code += method(selects, "void IQ2020Select::publish_state_ex(") + "\n"
     code += "void IQ2020Component::status() {\n" + source[lights_start:lights_end] + "\n}\n"
     code += "void IQ2020Component::filterStatus() {\n" + source[filters_start:filters_end] + "\n}\n"
     code += r'''
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
+}
+void saltConfirmation() {
+    for (int address : {0x24, 0x29}) {
+        IQ2020Component c;
+        auto &b = c.processingBuffer;
+        auto frame = [&](int dst, int src, int op, int len, int cmd, int value) {
+            b[1]=dst; b[2]=src; b[4]=op; b[5]=cmd >> 8; b[6]=cmd & 255; b[7]=value;
+            c.cmdlen=len;
+            c.saltFrame();
+        };
+#ifdef USE_IQ2020_NUMBER
+        c.number_pending[NUMBER_SALT_POWER]=3;
+#endif
+        b[11]=1;
+        frame(address, 1, 0x40, 21, 0x1E01, 3);
+        require(c.boost.reported==NOT_SET, "Echoed boost request must not be reported");
+        frame(0x1F, 1, 0x80, 9, 0xE102, 6);
+        require(c.salt_power==NOT_SET && c.next_poll==1100, "Empty ACK must only schedule a poll");
+#ifdef USE_IQ2020_NUMBER
+        require(c.number_state[NUMBER_SALT_POWER]==NOT_SET && c.number_pending[NUMBER_SALT_POWER]==3,
+                "Request or empty ACK must not confirm salt power");
+#endif
+        b[12]=address==0x24 ? 0x04 : 0x07;
+        frame(1, address, 0x80, 21, 0x1E01, 3);
+        require(c.salt_power==3 && c.boost.reported==1 && c.switch_state[SWITCH_SALT_BOOST]==1,
+                "Module response must report power and boost");
+#ifdef USE_IQ2020_NUMBER
+        require(c.number_state[NUMBER_SALT_POWER]==3 && c.number_pending[NUMBER_SALT_POWER]==NOT_SET,
+                "Module response must confirm salt power");
+        c.number_pending[NUMBER_SALT_POWER]=3;
+        frame(0x1F, 1, 0x80, 26, 0x1E03, 3);
+        require(c.number_pending[NUMBER_SALT_POWER]==NOT_SET, "Repeated status must confirm a matching write");
+#endif
+        frame(0x1F, 1, 0x80, 26, 0x1E03, 0);
+        frame(0x1F, 1, 0x80, 26, 0x1E03, 255);
+        require(c.salt_power==0, "Controller status must accept zero and ignore invalid levels");
+        c.ace_emulation_=address==0x24;
+        c.freshwater_emulation_=address==0x29;
+        b[11]=2;
+        frame(address, 1, 0x40, 21, 0x1E01, 4);
+        require(c.salt_power==4 && c.boost.reported==0 && c.sent.size()==1, "Emulator must apply requests");
+    }
 }
 void cycleOff() {
     for (bool supported : {false,true}) {
@@ -259,6 +316,7 @@ int main(int argc,char** argv) {
         require(argc==2,"Expected test case");
         std::string name=argv[1];
         if (name=="cycle-off") cycleOff();
+        else if (name=="salt-confirmation") saltConfirmation();
         else if (name=="speed-only") speedOnly();
         else if (name=="layouts") layouts();
         else if (name=="frozen-panel") frozenPanel();
@@ -306,6 +364,9 @@ class ControlTests(unittest.TestCase):
             with self.subTest(component=executable.name):
                 result = subprocess.run([str(executable), name], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_salt_confirmation_requires_feedback(self):
+        self.run_case("salt-confirmation", economy=True)
 
     def test_off_cancels_cycle_and_later_cycle_restarts(self):
         self.run_case("cycle-off")

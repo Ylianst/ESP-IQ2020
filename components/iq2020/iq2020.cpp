@@ -522,30 +522,36 @@ int IQ2020Component::processIQ2020Command() {
 #endif
 	}
 
+	const auto reportSaltPower = [this](unsigned char power) {
+		if (power > 10) return;
+		salt_power = power;
+#ifdef USE_IQ2020_NUMBER
+		setNumberState(NUMBER_SALT_POWER, power);
+		// A matching reply can confirm a write even when the reported value hasn't changed.
+		if (number_pending[NUMBER_SALT_POWER] == power) number_pending[NUMBER_SALT_POWER] = NOT_SET;
+#endif
+	};
+
 	// IQ2020 -> Salt System Request
 	if (((processingBuffer[1] == 0x24) || (processingBuffer[1] == 0x29)) && (processingBuffer[2] == 0x01) && (processingBuffer[4] == 0x40) && (cmdlen == 21) && (processingBuffer[5] == 0x1E) && (processingBuffer[6] == 0x01)) {
 		// This is a command from IQ2020 to the Salt System
 		//ESP_LOGD(TAG, "Salt REQ Data, len=%d, cmd=%02x%02x", cmdlen, processingBuffer[5], processingBuffer[6]);
 		salt_module_address = processingBuffer[1];
-#ifdef USE_IQ2020_NUMBER
-		if (processingBuffer[7] <= 10) { setNumberState(NUMBER_SALT_POWER, processingBuffer[7]); }
-#endif
-
+		// Physical requests can be bus echoes. Only the addressed emulator applies them.
+		const bool emulate_ace = ace_emulation_ && salt_module_address == 0x24;
+		const bool emulate_freshwater = freshwater_emulation_ && salt_module_address == 0x29;
+		if (emulate_ace || emulate_freshwater) {
+			reportSaltPower(processingBuffer[7]);
 #ifdef USE_BINARY_SENSOR
-		if (this->salt_boost_sensor_) {
-			if (processingBuffer[11] == 1) { this->salt_boost_sensor_->publish_state(true); }
-			if (processingBuffer[11] == 2) { this->salt_boost_sensor_->publish_state(false); }
-		}
+			if (this->salt_boost_sensor_) {
+				if (processingBuffer[11] == 1) this->salt_boost_sensor_->publish_state(true);
+				if (processingBuffer[11] == 2) this->salt_boost_sensor_->publish_state(false);
+			}
 #endif
+		}
 
 		// ACE emulation
-		if (ace_emulation_ && (processingBuffer[1] == 0x24)) {
-			if (processingBuffer[7] <= 10) {
-				salt_power = processingBuffer[7];
-#ifdef USE_IQ2020_NUMBER
-				setNumberState(NUMBER_SALT_POWER, salt_power);
-#endif
-			}
+		if (emulate_ace) {
 			ESP_LOGD(TAG, "ACE Emulation, power = %d", processingBuffer[7]);
 			if (processingBuffer[16] == 1) { /*if ((ace_flags & 8) == 0) { ace_flags += 8; } else { ace_flags -= 8; }*/ setAudioButton(6); } // Salt Test
 			if (processingBuffer[11] == 1) { if ((ace_flags & 4) == 0) { ace_flags += 4; } setAudioButton(7); } // Salt Boost on
@@ -563,13 +569,7 @@ int IQ2020Component::processIQ2020Command() {
 			unsigned char cmd[] = { 0x1E, 0x01, processingBuffer[7], 0x00, (unsigned char)((ace_status << 4) + 8), 0x00, 0x00, ace_flags, 0x00, 0x00, 0x8C, 0x1B, 0x00, 0x00, 0x90 };
 			sendIQ2020Command(0x01, 0x24, 0x80, cmd, sizeof(cmd));
 		}
-		else if (freshwater_emulation_ && (processingBuffer[1] == 0x29)) {
-			if (processingBuffer[7] <= 10) {
-				salt_power = processingBuffer[7];
-#ifdef USE_IQ2020_NUMBER
-				setNumberState(NUMBER_SALT_POWER, salt_power);
-#endif
-			}
+		else if (emulate_freshwater) {
 			ESP_LOGD(TAG, "Freshwater Emulation, power = %d", processingBuffer[7]);
 			unsigned char cmd[] = { 0x1E, 0x01, processingBuffer[7], 0x00, 0x30, 0x00, 0x00, 0x05, 0x00, 0x00, 0x8C, 0x1B, 0x00, 0x00, 0x50 };
 			sendIQ2020Command(0x01, 0x29, 0x80, cmd, sizeof(cmd));
@@ -583,12 +583,7 @@ int IQ2020Component::processIQ2020Command() {
 		if ((processingBuffer[2] == 0x24) || (processingBuffer[2] == 0x29)) {
 			salt_module_address = processingBuffer[2];
 		}
-		if ((processingBuffer[7] <= 10) && (salt_power != processingBuffer[7])) {
-			salt_power = processingBuffer[7];
-#ifdef USE_IQ2020_NUMBER
-			setNumberState(NUMBER_SALT_POWER, salt_power);
-#endif
-		}
+		reportSaltPower(processingBuffer[7]);
 		int decoded_salt_content = processingBuffer[9];
 		// Preserve legacy ACE behavior (0x24) while using freshwater salt decoding for 0x29.
 		if (salt_module_address == 0x24) {
@@ -623,12 +618,12 @@ int IQ2020Component::processIQ2020Command() {
 		}
 #endif
 		// Preserve legacy ACE boost bit behavior (0x24) and freshwater MF-based behavior (0x29).
-		if (salt_module_address == 0x24) {
-			setSwitchState(SWITCH_SALT_BOOST, (processingBuffer[12] & 0x04) != 0);
-		}
-		else {
-			setSwitchState(SWITCH_SALT_BOOST, processingBuffer[12] == 0x07);
-		}
+		const bool boosting = salt_module_address == 0x24
+			? (processingBuffer[12] & 0x04) != 0 : processingBuffer[12] == 0x07;
+		setSwitchState(SWITCH_SALT_BOOST, boosting);
+#ifdef USE_BINARY_SENSOR
+		if (this->salt_boost_sensor_) this->salt_boost_sensor_->publish_state(boosting);
+#endif
 #ifdef USE_TEXT_SENSOR
 		if (this->salt_module_status_sensor_) {
 			if ((processingBuffer[19] & 0x40) != 0) {
@@ -650,11 +645,8 @@ int IQ2020Component::processIQ2020Command() {
 		//ESP_LOGD(TAG, "SCK RSP Data, len=%d, cmd=%02x%02x", cmdlen, processingBuffer[5], processingBuffer[6]);
 
 		if ((cmdlen == 9) && (processingBuffer[5] == 0xE1) && (processingBuffer[6] == 0x02) && (processingBuffer[7] == 0x06)) {
-			// Confirmation that the ACE/Freshwater salt system has changed state (not sure what state however)
-#ifdef USE_IQ2020_NUMBER
-			setNumberState(NUMBER_SALT_POWER, NOT_SET);
-#endif
-			setSwitchState(SWITCH_SALT_BOOST, NOT_SET);
+			// This ACK contains no power or boost value. Wait for a status report.
+			next_poll = ::millis() + 100;
 		}
 
 		if ((cmdlen == 9) && (processingBuffer[5] == 0x19) && (processingBuffer[6] == 0x00) && (processingBuffer[7] == 0x06)) {
@@ -689,12 +681,7 @@ int IQ2020Component::processIQ2020Command() {
 
 		if ((cmdlen == 26) && (processingBuffer[5] == 0x1E) && (processingBuffer[6] == 0x03)) {
 			// Status of the Freshwater Salt System
-			if (salt_power != processingBuffer[7]) {
-				salt_power = processingBuffer[7];
-#ifdef USE_IQ2020_NUMBER
-				setNumberState(NUMBER_SALT_POWER, salt_power);
-#endif
-			}
+			reportSaltPower(processingBuffer[7]);
 		}
 
 		if ((cmdlen == 10) && (processingBuffer[5] == 0x1D) && (processingBuffer[6] == 0x07)) {
