@@ -1,6 +1,8 @@
 # ESP-IQ2020
 -- Only compatible with 2014 spas and newer, [look at the exact list here](https://github.com/Ylianst/ESP-IQ2020/blob/main/documentation/tested.md#list-of-models-compatible-with-ace-77401-controller) --
 
+-- Some older boards work too, [check yours here](documentation/older-boards.md) --
+
 Connect your IQ2020 powered Hot Tub to Home Assistant to make your Hot Tub a lot smarter. You will be able to remotely control temperature, lights, jets, lock the spa remote, monitor power usage and more. You can graph temperature and power usage, control temperature for time-of-day electric rates or when on vacation, get notified when the tub is in use, lock the spa remote control when the house in away mode, blink the tub lights when someone rings the doorbell and more.
 
 ![IQ2020-ESP1b](https://github.com/Ylianst/ESP-IQ2020/assets/1319013/0ba0a473-8653-4b65-8338-052c8237fb5b)
@@ -168,8 +170,9 @@ For added features and details:
   - [Variable Electric Rate Savings](https://github.com/Ylianst/ESP-IQ2020/blob/main/documentation/electric.md)
   - [Full configuration example](https://github.com/Ylianst/ESP-IQ2020/blob/main/documentation/configuration.md)
   - [Tested Hot Tubs](https://github.com/Ylianst/ESP-IQ2020/blob/main/documentation/tested.md)
+  - [Older IQ2020 boards (2011 / 2012)](documentation/older-boards.md)
   - [Development tests and ESPHome build matrix](tests/README.md)
 
 Known Issues:
   - Upgrading existing IQ/salt duration sensors from unitless values to hours/days may require a Home Assistant statistics repair. Raw values are unchanged; review [sensor metadata migration notes](documentation/sensor-metadata-validation.md#remaining-hardware--home-assistant-validation) before upgrading.
-  - IQ2020 boards prior to 2014 will not work with this integration. See [Tested Hot Tubs](https://github.com/Ylianst/ESP-IQ2020/blob/main/documentation/tested.md) for details.
+  - IQ2020 boards prior to 2014 do not work with the normal configuration. Some of them work with the options in [Older IQ2020 boards](documentation/older-boards.md).

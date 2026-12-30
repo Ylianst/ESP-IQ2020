@@ -6,6 +6,8 @@ In this document, I want to keep notes on the currently tested and confirmed to 
 
 This integration uses RS485 serial protocol to talk to IQ2020, this is the same protocol used by the official "SPA Internet Connection Kit" and so, both have the same requirement that your IQ2020 board must support RS485. My theory is that prior to 2014, IQ2020 boards used a I2C bus to communicate between modules and later added or replaced it with RS485. The expansion boards connector is designed to support both I2C and RS485 so there are pins for both. However, I don't know if a hot tub has ever supported both. It may be possible for someone to create a I2C integration for older pre-2014 models, but this is not something I can or will do. It may be possible to update the IQ2020 board ([video](https://www.youtube.com/watch?v=7U2TA-5Is2c)), but this is not something I am knowledgable about.
 
+Update: at least one board from 2011/2012 does speak RS485 and has temperature, heater state, lights and more, but it refuses the status request that this integration normally uses. See [Older IQ2020 boards](older-boards.md) to check if yours is one of them.
+
 ## List of models compatible with ACE 77401 controller.
 There likely all use RS485 and so, would also be compatible with this integration. Hot tubs made after 2014 should all work.
 ```
@@ -2547,3 +2549,10 @@ Notes:
 - Direct connection to the ESP32 IP and integration via Home Assistant OS (HAOS) both work well.
 - Hot tub is under a Covana cover and in excellent condition.
 <img width="1280" height="783" alt="2011HOTSPRINGS" src="https://github.com/user-attachments/assets/10a511ee-19f5-4fd1-b762-77c61e681148" />
+
+## Hot Spring Sovereign 2012 (European model, 230V)
+
+- Status: Works with `status_reads: true` and `module_lights: true`, see [Older IQ2020 boards](older-boards.md). Temperature, set point, heater state, jets, clean cycle, summer timer, locks and all 4 light zones, with feedback from the panel. No power, voltage or clock.
+- Version: v1.97 (reply `0109070000`), main board 1315101 Rev A, no USB port
+- Modules: Lights module on address `0x20`
+- Interface: M5Stack-ATOM + Tail485
