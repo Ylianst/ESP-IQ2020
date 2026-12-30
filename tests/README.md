@@ -9,6 +9,8 @@ Control tests exercise maintained/dev production methods with transport stubs,
 including legacy select option layouts and sensor-independent filter parsing.
 Maintained/dev regressions also cover delayed IQ initialization, unanswered IQ retries,
 sensor-independent polling, and overlapping receive-buffer compaction.
+`test_direct_mode.py` replays frames captured on a 2012 Hot Spring Sovereign against the
+direct mode for older boards, including a simulated tub for set point and light steps.
 Run each `tests/esphome/test_*_schemas.py` file with the ESPHome Python environment.
 Generate or compile a selected configuration with
 `python tests/esphome/check.py --stage compile --case full`.

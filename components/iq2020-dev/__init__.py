@@ -21,6 +21,8 @@ CONF_TEMP_UNIT = "temp_unit"
 CONF_ACTIVE = "active"
 CONF_DELAY_START = "delaystart"
 CONF_OLD_CLOCK = "old_clock"
+CONF_MODULE_LIGHTS = "module_lights"
+CONF_STATUS_READS = "status_reads"
 MULTI_CONF = False
 
 ns = cg.global_ns
@@ -53,6 +55,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ACTIVE, default = 'true'): cv.boolean,
             cv.Optional(CONF_DELAY_START, default = 30): cv.positive_int,
             cv.Optional(CONF_OLD_CLOCK, default = 'false'): cv.boolean,
+            cv.Optional(CONF_MODULE_LIGHTS, default = 'false'): cv.boolean,
+            cv.Optional(CONF_STATUS_READS, default = 'false'): cv.boolean,
 
             cv.Optional(CONF_TRIGGER_POLL_PIN): pins.gpio_input_pin_schema,
         }
@@ -74,6 +78,8 @@ async def to_code(config):
     cg.add(var.set_active(config[CONF_ACTIVE]))
     cg.add(var.set_delay_start(config[CONF_DELAY_START]))
     cg.add(var.set_old_clock(config[CONF_OLD_CLOCK]))
+    cg.add(var.set_module_lights(config[CONF_MODULE_LIGHTS]))
+    cg.add(var.set_status_reads(config[CONF_STATUS_READS]))
 
     if CONF_FLOW_CONTROL_PIN in config:
         pin = await gpio_pin_expression(config[CONF_FLOW_CONTROL_PIN])

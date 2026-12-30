@@ -27,8 +27,8 @@
 #define FAN_JETS1 0
 #define FAN_JETS2 1
 #define FAN_JETS3 2
-#define FAN_JETS4 3
-#define SWITCHCOUNT 12
+#define FAN_BLOWER 3                   // Fourth in the list of the IQ2020, after the three pumps
+#define SWITCHCOUNT 13
 #define SWITCH_RETRY_COUNT 3
 #define SWITCH_RETRY_TIME 200
 #define SWITCH_LIGHTS 0
@@ -43,6 +43,7 @@
 #define SWITCH_AUDIO_POWER 9
 #define SWITCH_ACTIVE 10               // Don't send anything on RS485 bus when disabled
 #define SWITCH_ECON 11                 // Economy / sleep mode (moon and star on Hot Spot panels), part of the 0241 filter settings
+#define SWITCH_BLOWER 12               // Blower, used by the fan with datapoint 3
 #define SELECTCOUNT 6
 #define SELECT_AUDIO_SOURCE 0
 #define SELECT_LIGHTS1_COLOR 1         // Underwater lights color (0 to 7 for colors, 8 for cycle)
@@ -94,6 +95,19 @@
 
 class IQ2020Component : public esphome::Component, public esphome::api::CustomAPIDevice {
 public:
+	// Direct mode (older boards): read with argument-less requests, see directPoll()
+	int direct_ready = NOT_SET;      // 0105: ready light
+	int direct_heat_raw = NOT_SET;   // 0101 last byte: 0x00 = heater off, 0x05 = on
+	float direct_goal = NOT_SET;     // Requested set point, reached one confirmed step at a time
+	float direct_from = NOT_SET;
+	int direct_same = 0;
+	int direct_round = 0;
+	int direct_fail = 0;
+	int direct_counter = 0;
+	unsigned long direct_goal_time = 0;
+	void directClimate();
+	void directTemps(float target, float current);
+
 	IQ2020Component() = default;
 	explicit IQ2020Component(esphome::uart::UARTComponent *stream) : stream_{ stream } {}
 	void set_uart_parent(esphome::uart::UARTComponent *parent) { this->stream_ = parent; }
@@ -110,6 +124,8 @@ public:
 	void set_coolzone_enabled(bool coolzone_enabled) { this->coolzone_enabled_ = coolzone_enabled; }
 	bool isCoolzoneEnabled() { return this->coolzone_enabled_; }
 	void set_polling_rate(int polling_rate) { this->polling_rate_ = polling_rate; }
+	void set_module_lights(bool module_lights) { this->module_lights_ = module_lights; }
+	void set_status_reads(bool status_reads) { this->status_reads_ = status_reads; }
 #ifdef USE_BINARY_SENSOR
 	void set_connected_sensor(esphome::binary_sensor::BinarySensor *connected) { this->connected_sensor_ = connected; }
 	void set_connectionkit_sensor(esphome::binary_sensor::BinarySensor *present) { this->connectionkit_sensor_ = present; }
@@ -382,6 +398,36 @@ protected:
 	void setNumberState(unsigned int numberid, int value);
 	void pollState();
 	int climateActionCode();
+
+	// Direct mode for older boards: the lights module (0x20) is driven directly and the
+	// switch states are read with argument-less 0x0B requests instead of the 0x0256 status poll.
+	struct DirectTxItem { unsigned char dst; unsigned char src; unsigned char len; unsigned char data[6]; };
+	bool module_lights_ = false;
+	bool status_reads_ = false;
+	DirectTxItem dtxq[24];
+	int dtxq_head = 0;
+	int dtxq_count = 0;
+	unsigned long dtxq_next = 0;
+	unsigned long last_rx_time = 0;
+	int dl_int[4] = { -1, -1, -1, -1 };
+	int dl_col[4] = { -1, -1, -1, -1 };
+	int dl_int_target[4] = { -1, -1, -1, -1 };
+	int dl_col_target[4] = { -1, -1, -1, -1 };
+	int dl_int_steps[4] = { 0, 0, 0, 0 };
+	int dl_col_steps[4] = { 0, 0, 0, 0 };
+	int dl_spd[4] = { -1, -1, -1, -1 };
+	int dl_spd_target = -1;
+	int dl_spd_steps = 0;
+	void directQueue(unsigned char dst, unsigned char src, unsigned char b0, unsigned char b1, int b2 = -1, int b3 = -1);
+	void directProcessQueue();
+	void directPoll();
+	void directLightsReply(int reg, unsigned char* vals);
+	void directStepIntensity(int zone);
+	void directStepColor(int zone);
+	void directStepSpeed();
+#ifdef USE_SENSOR
+	esphome::sensor::Sensor *directCounterSensor(unsigned char reg);
+#endif
 };
 
 extern IQ2020Component* g_iq2020_main;

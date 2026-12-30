@@ -118,6 +118,7 @@ void IQ2020Component::loop() {
 	this->flush();
 	this->write();
 	this->cleanup();
+	this->directProcessQueue();
 
 	unsigned long now = ::millis();
 	// Startup delay expired: switch active on, same as an automation toggling it to true.
@@ -337,6 +338,7 @@ void IQ2020Component::write() {
 }
 
 void IQ2020Component::processRawIQ2020Data(unsigned char* data, int len) {
+	last_rx_time = ::millis();
 	if ((len > IQ202BUFLEN) || ((processingBufferLen + len) > IQ202BUFLEN)) { ESP_LOGD(TAG, "Receive buffer is overflowing!"); processingBufferLen = 0; return; }
 	if (processingBufferLen == 0) { memset(processingBuffer, 0, IQ202BUFLEN); }
 	memcpy(processingBuffer + processingBufferLen, data, len);
@@ -730,6 +732,58 @@ int IQ2020Component::processIQ2020Command() {
 			setSwitchState(SWITCH_LIGHTS, NOT_SET);
 		}
 
+		if (status_reads_ && (cmdlen == 9) && (processingBuffer[5] == 0x01) && (processingBuffer[6] == 0x05)) {
+			direct_ready = processingBuffer[7] & 1;
+		}
+		if (status_reads_ && (cmdlen == 13) && (processingBuffer[5] == 0x01) && (processingBuffer[6] == 0x01)) {
+			// Byte 9: 0x01 temperature lock, 0x02 spa lock, 0x04 jets, 0x10 clean cycle, 0x20 summer timer. Confirmed on a 2012 Sovereign.
+			unsigned char flags = processingBuffer[9];
+			setSwitchState(SWITCH_TEMPLOCK, flags & 0x01);
+			setSwitchState(SWITCH_SPALOCK, (flags & 0x02) != 0);
+			if (flags & 0x04) { setSwitchState(SWITCH_JETS1, 2); } // Full speed, same numbering as the 0B02 reply
+			else if (switch_state[SWITCH_JETS1] != 1) { setSwitchState(SWITCH_JETS1, 0); } // 0B02 tells when medium speed ends
+			setSwitchState(SWITCH_CLEANCYCLE, (flags & 0x10) != 0);
+			setSwitchState(SWITCH_SUMMERTIMER, (flags & 0x20) != 0);
+			direct_heat_raw = processingBuffer[11];
+			int heating = (direct_heat_raw != 0) ? 1 : 0;
+			if (temp_action != heating) {
+				temp_action = heating;
+				if (current_temp != NOT_SET) { directClimate(); }
+			}
+		}
+		if (status_reads_ && (cmdlen == 16) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] == 0x2F) && (processingBuffer[10] == processingBuffer[14]) && ((processingBuffer[10] == 'C') || (processingBuffer[10] == 'F'))) {
+			// "375C380C": set point 37.5, water 38.0. Fahrenheit is not tested on an older board, newer ones send "101F102F".
+			bool celsius = (processingBuffer[10] == 'C');
+			char t1[4] = { (char)processingBuffer[7], (char)processingBuffer[8], (char)processingBuffer[9], 0 };
+			char t2[4] = { (char)processingBuffer[11], (char)processingBuffer[12], (char)processingBuffer[13], 0 };
+			float v1 = strtof(t1, nullptr), v2 = strtof(t2, nullptr);
+			if (celsius) { v1 /= 10.0f; v2 /= 10.0f; }
+			if (celsius ? ((v1 >= 20) && (v1 <= 45) && (v2 >= 1) && (v2 <= 60)) : ((v1 >= 68) && (v1 <= 113) && (v2 >= 34) && (v2 <= 140))) {
+				if (celsius != temp_celsius) { temp_celsius = celsius; direct_goal = NOT_SET; }
+				directTemps(v1, v2);
+			}
+		}
+		if (status_reads_ && (cmdlen == 12) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] == 0x11) && ((processingBuffer[10] == 'C') || (processingBuffer[10] == 'F'))) {
+			bool celsius = (processingBuffer[10] == 'C');
+			char t3[4] = { (char)processingBuffer[7], (char)processingBuffer[8], (char)processingBuffer[9], 0 };
+			float v3 = strtof(t3, nullptr);
+			if (celsius) { v3 /= 10.0f; }
+			if (celsius ? ((v3 >= 1) && (v3 <= 80)) : ((v3 >= 34) && (v3 <= 176))) {
+#ifdef USE_SENSOR
+				esphome::sensor::Sensor *outlet_sensor = celsius ? this->outlet_c_temp_sensor_ : this->outlet_f_temp_sensor_;
+				if ((v3 != outlet_temp) && (outlet_sensor != nullptr)) { outlet_sensor->publish_state(v3); }
+#endif
+				outlet_temp = v3;
+			}
+		}
+#ifdef USE_SENSOR
+		if (status_reads_ && (cmdlen == 12) && (processingBuffer[5] == 0x0B)) {
+			// Counters, 32 bit little-endian. Register 0x11 has the same length but holds text, it is handled above.
+			esphome::sensor::Sensor *counter = directCounterSensor(processingBuffer[6]);
+			if (counter != nullptr) { counter->publish_state(readCounter(processingBuffer, 7)); }
+		}
+#endif
+
 		if ((cmdlen == 9) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] == 0x1D)) {
 			// Confirmation that the pending spa lock command was received, includes new state
 			setSwitchState(SWITCH_SPALOCK, (processingBuffer[7] & 1));
@@ -769,6 +823,11 @@ int IQ2020Component::processIQ2020Command() {
 		// Confirmation that a Jets command was received which includes new state
 		if ((cmdlen == 9) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] >= 0x02) && (processingBuffer[6] <= 0x05)) {
 			setSwitchState(processingBuffer[6] + 3, processingBuffer[7]);
+		}
+
+		// Same for the blower
+		if ((cmdlen == 9) && (processingBuffer[5] == 0x0B) && (processingBuffer[6] == 0x07)) {
+			setSwitchState(SWITCH_BLOWER, processingBuffer[7]);
 		}
 
 		if ((cmdlen == 28) && (processingBuffer[5] == 0x17) && (processingBuffer[6] == 0x05)) {
@@ -882,6 +941,12 @@ int IQ2020Component::processIQ2020Command() {
 			// Version string
 			processingBuffer[cmdlen - 1] = 0;
 			std::string vstr((char*)(processingBuffer + 7));
+			if (!vstr.empty() && (processingBuffer[7] < 0x20)) {
+				// Older boards answer with digits instead of text: 01 09 07 00 00 is v1.97
+				char digits[12];
+				snprintf(digits, sizeof(digits), "%d.%d%d", processingBuffer[7], processingBuffer[8], processingBuffer[9]);
+				vstr = digits;
+			}
 			versionstr = vstr;
 			version_polling_done = true;
 #ifdef USE_TEXT_SENSOR
@@ -1188,6 +1253,11 @@ int IQ2020Component::processIQ2020Command() {
 		}
 	}
 
+	// Lights module (0x20) -> IQ2020 response. Seen for our own requests and for the ones the IQ2020 makes itself.
+	if (module_lights_ && (processingBuffer[1] == 0x01) && (processingBuffer[2] == 0x20) && (processingBuffer[4] == 0x80) && (cmdlen == 12) && (processingBuffer[5] == 0x17)) {
+		directLightsReply(processingBuffer[6], processingBuffer + 7);
+	}
+
 	return cmdlen;
 }
 
@@ -1226,6 +1296,11 @@ void IQ2020Component::switchAction(unsigned int switchid, int state) {
 	ESP_LOGD(TAG, "switchAction, switchid = %d, status = %d", switchid, state);
 	switch (switchid) {
 	case SWITCH_LIGHTS: { // Spa Lights Switch
+		if (module_lights_) {
+			for (int i = 0; i < 4; i++) { dl_int_target[i] = -1; }
+			directQueue(0x20, 0x01, 0x17, 0x01, 0x04, (state != 0) ? 0x13 : 0x12); // All zones on/off
+			break;
+		}
 		switch_pending[SWITCH_LIGHTS] = state;
 		unsigned char cmd[] = { 0x17, 0x02, 0x04, (state != 0) ? (unsigned char)0x11 : (unsigned char)0x10, 0x00 };
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Turn on/off lights
@@ -1269,6 +1344,14 @@ void IQ2020Component::switchAction(unsigned int switchid, int state) {
 		if ((state < 0) || (state > 2)) break;
 		switch_pending[switchid] = state; // 0 = OFF, 1 = MEDIUM, 2 = HIGH
 		unsigned char cmd[] = { 0x0B, (unsigned char)(switchid - 3), (unsigned char)(state + 1) };
+		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
+		break;
+	}
+	case SWITCH_BLOWER: // CMD 0x07 (Not tested, assumed to work like the jets)
+	{
+		if ((state < 0) || (state > 2)) break;
+		switch_pending[SWITCH_BLOWER] = state;
+		unsigned char cmd[] = { 0x0B, 0x07, (unsigned char)(state + 1) };
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd));
 		break;
 	}
@@ -1328,6 +1411,12 @@ void IQ2020Component::selectAction(unsigned int selectid, int state) {
 	}
 	case SELECT_LIGHTS_CYCLE_SPEED: // Lights cycle speed
 	{
+		if (module_lights_) {
+			dl_spd_target = state;
+			dl_spd_steps = 14;
+			directQueue(0x20, 0x01, 0x17, 0x03, 0x04, 0x00); // The reply starts the steps
+			return;
+		}
 		select_pending[selectid] = state;
 		if (state == 0) {
 			for (int i = 0; i < 4; i++) {
@@ -1343,6 +1432,17 @@ void IQ2020Component::selectAction(unsigned int selectid, int state) {
 	case SELECT_LIGHTS3_COLOR:
 	case SELECT_LIGHTS4_COLOR:
 	{
+		if (module_lights_) {
+			int z = selectid - SELECT_LIGHTS1_COLOR;
+			if ((state == 8) && (dl_col[z] == 8) && (dl_spd[z] == 0)) {
+				directQueue(0x20, 0x01, 0x17, 0x03, z, 0x07); // The cycle was stopped with speed "Off", start it again
+				return;
+			}
+			dl_col_target[z] = (state == 9) ? 0 : state; // Option 9 is "cycle off" (raw 0), 1-7 colors, 8 cycle
+			dl_col_steps[z] = 10;
+			directQueue(0x20, 0x01, 0x17, 0x05, 0x04, 0x00); // The reply starts the steps
+			return;
+		}
 		if (select_state[selectid] == NOT_SET) return;
 		int zone = selectid - 1;
 		select_pending[selectid] = state;
@@ -1475,6 +1575,14 @@ void IQ2020Component::numberAction(unsigned int numberid, int value) {
 	case NUMBER_LIGHTS3_INTENSITY:
 	case NUMBER_LIGHTS4_INTENSITY:
 	{
+		if (module_lights_) {
+			int z = numberid - NUMBER_LIGHTS1_INTENSITY;
+			if ((value < 0) || (value > 5)) return;
+			dl_int_target[z] = value;
+			dl_int_steps[z] = 8;
+			directQueue(0x20, 0x01, 0x17, 0x01, 0x04, 0x00); // The reply starts the steps
+			return;
+		}
 		// We have to move forward or back to get to the right intensity
 		if (number_state[numberid] == NOT_SET) return;
 		number_pending[numberid] = value;
@@ -1538,7 +1646,53 @@ void IQ2020Component::buttonAction(unsigned int buttonid) {
 }
 #endif
 
+// Pass set point, water temperature and heater state on to the climate entity, in the unit of the board (direct mode)
+void IQ2020Component::directClimate() {
+	if (g_iq2020_climate == NULL) return;
+	if (temp_celsius) { g_iq2020_climate->updateTempsC(target_temp, current_temp, climateActionCode()); }
+	else { g_iq2020_climate->updateTempsF(target_temp, current_temp, climateActionCode()); }
+}
+
+// New reading of set point and water temperature (direct mode). Also walks towards a requested set point:
+// one step of 0.5 degree Celsius or 1 degree Fahrenheit, then wait until the board itself reports the new value.
+void IQ2020Component::directTemps(float target, float current) {
+	bool changed = (target != target_temp) || (current != current_temp);
+#ifdef USE_SENSOR
+	esphome::sensor::Sensor *target_sensor = temp_celsius ? this->target_c_temp_sensor_ : this->target_f_temp_sensor_;
+	esphome::sensor::Sensor *current_sensor = temp_celsius ? this->current_c_temp_sensor_ : this->current_f_temp_sensor_;
+	if ((target != target_temp) && (target_sensor != nullptr)) { target_sensor->publish_state(target); }
+	if ((current != current_temp) && (current_sensor != nullptr)) { current_sensor->publish_state(current); }
+#endif
+	target_temp = target;
+	current_temp = current;
+	if (changed) { directClimate(); }
+	if (direct_goal == NOT_SET) return;
+	if (std::fabs(direct_goal - target) < 0.25f) { direct_goal = NOT_SET; return; }
+	if (target == direct_from) {
+		if (++direct_same < 5) return; // The board can report the old value for a moment
+		if (++direct_fail >= 3) { ESP_LOGW(TAG, "Set point does not move, stopped at %.1f", target); direct_goal = NOT_SET; return; }
+	}
+	direct_from = target;
+	direct_same = 0;
+	directQueue(0x01, 0x1F, 0x01, 0x09, 0xFF, (direct_goal > target) ? 0x01 : 0xFF);
+	direct_goal_time = ::millis();
+}
+
 void IQ2020Component::setTempAction(float newtemp) {
+	if (status_reads_) {
+		if (target_temp == NOT_SET) { ESP_LOGW(TAG, "Set point still unknown, request ignored"); return; }
+		// One step is 0.5 degree Celsius or 1 degree Fahrenheit, the limits are those of the board
+		float goal = temp_celsius ? (std::round(newtemp * 2) / 2) : std::round(esphome::celsius_to_fahrenheit(newtemp));
+		float lowest = temp_celsius ? 26.5f : 80.0f, highest = temp_celsius ? 40.0f : 104.0f;
+		if (goal < lowest) goal = lowest;
+		if (goal > highest) goal = highest;
+		direct_goal = goal;
+		direct_from = NOT_SET;
+		direct_same = 0;
+		direct_fail = 0;
+		direct_goal_time = ::millis() - 1000;
+		return;
+	}
 	//ESP_LOGD(TAG, "setTempAction: new=%f", newtemp);
 
 	if (temp_celsius) {
@@ -1573,6 +1727,7 @@ void IQ2020Component::setSwitchState(unsigned int switchid, int state) {
 		switch_pending[switchid] = NOT_SET;
 		if (g_iq2020_switch[switchid] != NULL) { g_iq2020_switch[switchid]->publish_state(state != 0); }
 		if ((switchid >= SWITCH_JETS1) && (switchid <= SWITCH_JETS3) && (g_iq2020_fan[switchid - SWITCH_JETS1] != NULL)) { g_iq2020_fan[switchid - SWITCH_JETS1]->updateState(state); }
+		if ((switchid == SWITCH_BLOWER) && (g_iq2020_fan[FAN_BLOWER] != NULL)) { g_iq2020_fan[FAN_BLOWER]->updateState(state); }
 	}
 }
 
@@ -1669,6 +1824,7 @@ void IQ2020Component::pollState() {
 		got_audio_data++;
 		unsigned char cmd[] = { 0x19, 0x01 };
 		sendIQ2020Command(0x01, 0x1F, 0x40, cmd, sizeof(cmd)); // Get audio status
+		if (status_reads_) { next_poll = ::millis() + 1000; } // Older boards refuse this, so do not wait long before the first values
 		return;
 	}
 #endif
@@ -1690,6 +1846,13 @@ void IQ2020Component::pollState() {
 	}
 #endif
 
+	if (module_lights_ || status_reads_) { directPoll(); }
+	if (status_reads_) {
+		// This board rejects the general status poll, the argument-less reads above replace it.
+		next_poll = ::millis() + 1000;
+		return;
+	}
+
 	if (legacy_polling_) {
 		ESP_LOGD(TAG, "LegacyPoll");
 		unsigned char generalPollCmd[] = { 0x02, 0x55 };
@@ -1699,6 +1862,213 @@ void IQ2020Component::pollState() {
 		ESP_LOGD(TAG, "Poll");
 		unsigned char generalPollCmd[] = { 0x02, 0x56 };
 		sendIQ2020Command(0x01, 0x1F, 0x40, generalPollCmd, 2); // Poll general state
+	}
+}
+
+// ---- Direct mode (older boards) ----
+
+void IQ2020Component::directQueue(unsigned char dst, unsigned char src, unsigned char b0, unsigned char b1, int b2, int b3) {
+	if (dtxq_count >= 24) { ESP_LOGW(TAG, "Direct queue full, command dropped"); return; }
+	DirectTxItem* item = &dtxq[(dtxq_head + dtxq_count) % 24];
+	item->dst = dst;
+	item->src = src;
+	item->data[0] = b0;
+	item->data[1] = b1;
+	item->len = 2;
+	if (b2 >= 0) { item->data[2] = (unsigned char)b2; item->len = 3; }
+	if ((b2 >= 0) && (b3 >= 0)) { item->data[3] = (unsigned char)b3; item->len = 4; }
+	dtxq_count++;
+}
+
+void IQ2020Component::directProcessQueue() {
+	if ((direct_goal != NOT_SET) && (dtxq_count == 0) && ((::millis() - direct_goal_time) >= 600)) {
+		direct_goal_time = ::millis();
+		directQueue(0x01, 0x1F, 0x0B, 0x2F); // Check the set point while it is being changed
+	}
+	if (dtxq_count == 0) return;
+	unsigned long now = ::millis();
+	if ((long)(now - dtxq_next) < 0) return;          // Leave room for the reply to the previous request
+	if ((now - last_rx_time) < 40) return;            // Bus is busy, wait for it to go quiet
+	DirectTxItem* item = &dtxq[dtxq_head];
+	sendIQ2020Command(item->dst, item->src, 0x40, item->data, item->len);
+	dtxq_head = (dtxq_head + 1) % 24;
+	dtxq_count--;
+	dtxq_next = ::millis() + 150;
+}
+
+void IQ2020Component::directPoll() {
+	if (dtxq_count > 0) return; // Still busy with the previous round
+	// Every second: one read with jets, clean cycle, locks, summer timer and heater. Everything else every fifth round.
+	bool full = ((direct_round++ % 5) == 0);
+	if (status_reads_) {
+		directQueue(0x01, 0x1F, 0x01, 0x01); // Status
+		if (full) {
+			directQueue(0x01, 0x1F, 0x01, 0x05); // Ready light
+			directQueue(0x01, 0x1F, 0x0B, 0x2F); // Set point and water temperature
+			directQueue(0x01, 0x1F, 0x0B, 0x11); // Heater outlet temperature
+			// Speed of the pumps and the blower that have a fan: 0 = off, 1 = medium, 2 = full
+			static const unsigned char speeds[FANCOUNT] = { 0x02, 0x03, 0x04, 0x07 };
+			for (int i = 0; i < FANCOUNT; i++) { if (g_iq2020_fan[i] != NULL) { directQueue(0x01, 0x1F, 0x0B, speeds[i]); } }
+#ifdef USE_SENSOR
+			if ((direct_counter < 10) || ((direct_round % 60) == 1)) {
+				// Counters that have a sensor: one per round right after the start, then one per minute
+				static const unsigned char counters[10] = { 0x18, 0x19, 0x1A, 0x2A, 0x1B, 0x21, 0x22, 0x24, 0x2B, 0x2C };
+				do {
+					unsigned char reg = counters[direct_counter++ % 10];
+					if (directCounterSensor(reg) != nullptr) { directQueue(0x01, 0x1F, 0x0B, reg); break; }
+				} while ((direct_counter % 10) != 0); // At the end of the list, the next turn starts at the top again
+			}
+#endif
+		}
+	}
+	if (module_lights_ && (full || !status_reads_)) {
+		directQueue(0x20, 0x01, 0x17, 0x01, 0x04, 0x00); // Read intensity of all zones
+		directQueue(0x20, 0x01, 0x17, 0x05, 0x04, 0x00); // Read color of all zones
+		bool speed = false;
+#ifdef USE_SENSOR
+		speed = (this->lights_main_loop_speed_sensor_ != nullptr);
+#endif
+#ifdef USE_IQ2020_SELECT
+		speed = speed || (g_iq2020_select[SELECT_LIGHTS_CYCLE_SPEED] != NULL);
+#endif
+		if (speed) { directQueue(0x20, 0x01, 0x17, 0x03, 0x04, 0x00); } // Read cycle speed of all zones
+	}
+}
+
+#ifdef USE_SENSOR
+// Sensor for a counter register, in the same order as the counters in the 0256 status of newer boards. Runtimes are in
+// seconds. Heater, jets 1, lifetime and circulation pump were checked against a metering plug. The others are not tested,
+// they stay at the same value on the tub that was used.
+esphome::sensor::Sensor *IQ2020Component::directCounterSensor(unsigned char reg) {
+	switch (reg) {
+	case 0x18: return this->heater_total_runtime_sensor_;
+	case 0x19: return this->jets1_total_runtime_sensor_;
+	case 0x1A: return this->lifetime_runtime_sensor_;
+	case 0x1B: return this->power_on_counter_sensor_;
+	case 0x21: return this->jets2_total_runtime_sensor_;
+	case 0x22: return this->jets3_total_runtime_sensor_;
+	case 0x24: return this->lights_total_runtime_sensor_;
+	case 0x2A: return this->circ_pump_total_runtime_sensor_;
+	case 0x2B: return this->jet1_low_total_runtime_sensor_;
+	case 0x2C: return this->jet2_low_total_runtime_sensor_;
+	}
+	return nullptr;
+}
+#endif
+
+void IQ2020Component::directStepIntensity(int zone) {
+	int target = dl_int_target[zone];
+	if (target < 0) return;
+	if (dtxq_count > 0) return; // Decide only on a fresh reply, otherwise an older read causes one step too many
+	if ((dl_int[zone] == target) || (dl_int_steps[zone] <= 0)) {
+#ifdef USE_IQ2020_NUMBER
+		if (dl_int[zone] != target) { number_state[NUMBER_LIGHTS1_INTENSITY + zone] = NOT_SET; } // Gave up, show the real level again
+#endif
+		dl_int_target[zone] = -1;
+		return;
+	}
+	dl_int_steps[zone]--;
+	unsigned char action = (target == 0) ? 0x12 : ((dl_int[zone] < target) ? 0x03 : 0x02); // Off, more, less
+	directQueue(0x20, 0x01, 0x17, 0x01, zone, action);
+}
+
+void IQ2020Component::directStepColor(int zone) {
+	int target = dl_col_target[zone];
+	if (target < 0) return;
+	if (dtxq_count > 0) return; // Same as for the intensity
+	if ((dl_col[zone] == target) || (dl_col_steps[zone] <= 0)) {
+#ifdef USE_IQ2020_SELECT
+		if (dl_col[zone] != target) { select_state[SELECT_LIGHTS1_COLOR + zone] = NOT_SET; } // Gave up, show the real color again
+#endif
+		dl_col_target[zone] = -1;
+		return;
+	}
+	dl_col_steps[zone]--;
+	int ahead = (target - dl_col[zone] + 9) % 9; // A ring of 9: 0 = cycle off, 1 to 7 = colors, 8 = cycle
+	directQueue(0x20, 0x01, 0x17, 0x05, zone, (ahead <= 4) ? 0x05 : 0x04); // Next or previous color, whichever is closer
+}
+
+// One step towards the requested cycle speed: 0 = off, 1 = slow, 2 = normal, 3 = fast. Applies to all zones with a
+// running cycle. "Slower" at speed 1 stops the cycle, "faster" on a zone without a cycle starts it at normal speed.
+void IQ2020Component::directStepSpeed() {
+#ifdef USE_IQ2020_SELECT
+	if (dl_spd_target < 0) return;
+	if (dtxq_count > 0) return; // Decide only on a fresh reply
+	int zone = -1;
+	bool running = false;
+	for (int i = 3; i >= 0; i--) {
+		if (dl_spd[i] <= 0) continue;
+		running = true;
+		if (dl_spd[i] != dl_spd_target) { zone = i; }
+	}
+	if (!running && (dl_spd_target > 0)) {
+		// No cycle running: start it on the first zone that has a color select
+		for (int i = 3; i >= 0; i--) { if (g_iq2020_select[SELECT_LIGHTS1_COLOR + i] != NULL) { zone = i; } }
+	}
+	if ((zone < 0) || (dl_spd_steps <= 0)) {
+		if (zone >= 0) { select_state[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET; } // Gave up, show the real speed again
+		dl_spd_target = -1;
+		return;
+	}
+	dl_spd_steps--;
+	directQueue(0x20, 0x01, 0x17, 0x03, zone, (dl_spd[zone] < dl_spd_target) ? 0x07 : 0x06); // Faster or slower
+#endif
+}
+
+void IQ2020Component::directLightsReply(int reg, unsigned char* vals) {
+	if (reg == 0x01) {
+		// Intensity of the 4 zones, 0 to 5
+		int any = 0;
+		for (int i = 0; i < 4; i++) { dl_int[i] = vals[i]; if (vals[i] != 0) any = 1; }
+		switch_pending[SWITCH_LIGHTS] = NOT_SET;
+		setSwitchState(SWITCH_LIGHTS, any);
+#ifdef USE_SENSOR
+		if (this->lights_intensity_underwater_sensor_) this->lights_intensity_underwater_sensor_->publish_state((float)vals[0]);
+		if (this->lights_intensity_bartop_sensor_) this->lights_intensity_bartop_sensor_->publish_state((float)vals[1]);
+		if (this->lights_intensity_pillow_sensor_) this->lights_intensity_pillow_sensor_->publish_state((float)vals[2]);
+		if (this->lights_intensity_exterior_sensor_) this->lights_intensity_exterior_sensor_->publish_state((float)vals[3]);
+#endif
+		for (int i = 0; i < 4; i++) {
+			if (dl_int_target[i] >= 0) { directStepIntensity(i); }
+#ifdef USE_IQ2020_NUMBER
+			if (dl_int_target[i] < 0) { number_pending[NUMBER_LIGHTS1_INTENSITY + i] = NOT_SET; setNumberState(NUMBER_LIGHTS1_INTENSITY + i, dl_int[i]); }
+#endif
+		}
+	}
+	else if (reg == 0x03) {
+		// Cycle speed of the 4 zones: 0 = no cycle running, 1 = slow, 2 = normal, 3 = fast
+		for (int i = 0; i < 4; i++) { dl_spd[i] = vals[i]; }
+#ifdef USE_SENSOR
+		if (this->lights_main_loop_speed_sensor_) this->lights_main_loop_speed_sensor_->publish_state((float)vals[0]);
+#endif
+		if (dl_spd_target >= 0) { directStepSpeed(); }
+#ifdef USE_IQ2020_SELECT
+		if (dl_spd_target < 0) {
+			int speed = 0; // Of the first zone with a running cycle
+			for (int i = 3; i >= 0; i--) { if (dl_spd[i] > 0) { speed = dl_spd[i]; } }
+			select_pending[SELECT_LIGHTS_CYCLE_SPEED] = NOT_SET;
+			setSelectState(SELECT_LIGHTS_CYCLE_SPEED, speed);
+		}
+#endif
+	}
+	else if (reg == 0x05) {
+		// Color of the 4 zones: 0 = cycle off, 1 to 7 = colors, 8 = cycle
+		for (int i = 0; i < 4; i++) { dl_col[i] = vals[i]; }
+#ifdef USE_SENSOR
+		if (this->lights_color_underwater_sensor_) this->lights_color_underwater_sensor_->publish_state((float)vals[0]);
+		if (this->lights_color_bartop_sensor_) this->lights_color_bartop_sensor_->publish_state((float)vals[1]);
+		if (this->lights_color_pillow_sensor_) this->lights_color_pillow_sensor_->publish_state((float)vals[2]);
+		if (this->lights_color_exterior_sensor_) this->lights_color_exterior_sensor_->publish_state((float)vals[3]);
+#endif
+		for (int i = 0; i < 4; i++) {
+			if (dl_col_target[i] >= 0) { directStepColor(i); }
+#ifdef USE_IQ2020_SELECT
+			if (dl_col_target[i] < 0) {
+				select_pending[SELECT_LIGHTS1_COLOR + i] = NOT_SET;
+				setSelectState(SELECT_LIGHTS1_COLOR + i, (dl_col[i] == 0) ? 9 : dl_col[i]);
+			}
+#endif
+		}
 	}
 }
 
