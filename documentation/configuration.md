@@ -186,6 +186,8 @@ iq2020:
    active:true
    delaystart: 30
    legacy_polling: false
+#   status_reads: true    # Only for older boards that refuse the status request, see older-boards.md
+#   module_lights: true   # Only for older boards with a separate lights module, see older-boards.md
    audio_emulation: false
    ace_emulation: false
 
@@ -472,6 +474,7 @@ fan:
     icon: "mdi:turbine"
     datapoint: 1
     speeds: 2
+  # Jets 3 is datapoint 2 and the blower is datapoint 3, both are not tested.
 
 # Set "celsius" to "true" if using celsius units.
 climate:

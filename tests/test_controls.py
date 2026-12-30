@@ -72,6 +72,10 @@ public:
     std::vector<std::vector<unsigned char>> sent;
     size_t processed = 0;
     bool honors_cycle = false;
+    bool module_lights_ = false;
+    int dl_int_target[4] = {}, dl_int_steps[4] = {}, dl_col_target[4] = {}, dl_col_steps[4] = {};
+    int dl_col[4] = {}, dl_spd[4] = {}, dl_spd_target = -1, dl_spd_steps = 0;
+    void directQueue(unsigned char, unsigned char, unsigned char, unsigned char, int = -1, int = -1) {}
     IQ2020Component() {
         for (int i=0;i<SELECTCOUNT;i++) select_state[i]=select_pending[i]=NOT_SET;
         for (int i=0;i<NUMBERCOUNT;i++) number_state[i]=number_pending[i]=NOT_SET;
@@ -382,6 +386,10 @@ public:
     unsigned char outboundBuffer[IQ2020OUTBUFLEN] = {}, processingBuffer[IQ202BUFLEN] = {};
     int processingBufferLen = 0;
     std::vector<std::vector<unsigned char>> received;
+    bool module_lights_ = false, status_reads_ = false;
+    unsigned long last_rx_time = 0;
+    void directPoll() {}
+    void directProcessQueue() {}
     IQ2020Component(Stream *stream) : stream_(stream) {
         std::fill_n(switch_pending, SWITCHCOUNT, NOT_SET);
     }

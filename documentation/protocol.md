@@ -713,6 +713,114 @@ IQ2020 Reboot Command
 ```
 01 1F 40 0273 3487E5
 ```
+Older boards that refuse `0256` may refuse this command too. Board 1315101 Rev A answers `0001` and does not restart.
+
+# Older boards: reading value by value
+
+The IQ2020 board of a 2012 Hot Spring Sovereign (main board 1315101 Rev A, version reply `0109070000`) refuses both status requests:
+
+```
+01 1F 40 0256
+1F 01 80 0001         <-- Refused, same for 0255, for every other request in 0x02xx and for the reboot command 0273 3487E5
+```
+
+It does answer requests in `0x01xx` and `0x0Bxx` that carry no argument. A request without an argument only reads. All 512 were sent to a running tub, 43 of them got an answer and none changed anything. The first two requests of every other group, `XX00` and `XX01`, were refused as well, and so were `1901`, `1D07` and `1E03`. The owner of the second tub (see below) sent all 65,536 and only got answers from the same two groups.
+
+```
+01 1F 40 0B2F         <-- Request, only the two command bytes
+1F 01 80 0B2F 3337354333373043
+```
+
+Status, `0101`
+```
+1F 01 80 0101 0000FFLLHH
+
+FF = Flags: 0x01 = Temp Lock, 0x02 = Spa Lock, 0x04 = Jets 1 full, 0x10 = Clean Cycle, 0x20 = Summer Timer
+LL = Upper 4 bits are the main light level (0 to 5), lower 4 bits were always 4
+HH = Heater: 0x00 = Off, 0x05 = On, 0x02 and 0x04 are seen for a second or so while it switches
+```
+`FF` and `LL` look like the two flag bytes at the start of the `0256` status. There, `FF` also has 0x08 for Jets 2 full. That was not seen here, the tub has one pump with one speed.
+
+Temperatures, in ASCII and in tenths of a degree
+```
+1F 01 80 0B2F 3337354333373043    "375C370C" = set point 37.5, water 37.0
+1F 01 80 0B11 33383543            "385C"     = heater outlet 38.5
+```
+Both tubs were set to Celsius. In Fahrenheit the text is probably the same as in newer boards, like "101F102F". Not tested.
+
+Set point, one step of 0.5 up (`0109FF01`) or down (`0109FFFF`). The reply `0109` has no data, so read `0B2F` again to see if it moved.
+
+All replies that were seen. The numbers from `0B11` to `0B2F` are in the same order as the fields of the `0256` status, which is how most of them were identified. A scan of another 2012 Sovereign, posted in [issue #13](https://github.com/Ylianst/ESP-IQ2020/issues/13), shows the same registers. Where the unknown values differ, the ones from that tub are in brackets.
+```
+0100 - Version in digits, 0109070000 is v1.97
+0101 - Status, see above
+0104 - Unknown, always 0020
+0105 - Ready light, 00 = off, 01 = on
+0109 - Change temperature, empty reply
+0110 - Unknown, 04
+0111 - Unknown, 0D [2D]
+0112 - Unknown, 0D [2D]
+0113 - Unknown, 6F
+0114 - Unknown, FF
+0115 - Timeouts in seconds, 5 x 16 bit Little-Endian: 7200, 7200, 7200, 3600, 21600. Probably jets 1 to 3, blower and lights.
+0117 - Unknown, 000000
+0180 - Unknown, 8 x FF
+0B01 - 27 bytes and a checksum (0xFF minus the sum), looks like stored settings: 08000401000202000300...EB [00000100000001000100...FC]
+0B02 - Jets 1, 00 = off, 01 = medium (only seen on the other tub), 02 = full
+0B03 - Jets 2, always 00 on both tubs
+0B04 - Jets 3, always 00 on both tubs
+0B07 - Blower, always 00 on both tubs
+0B0B - Unknown, 01
+0B0C - Unknown, 01
+0B11 - Heater outlet temperature, ASCII
+0B18 - Heater total runtime (*)
+0B19 - Jets 1 total runtime (*)
+0B1A - Lifetime runtime (*)
+0B1B - Position of the power on counter, but it reads 1 on both tubs and stayed at 1 after a power cycle
+0B1C - Summer timer
+0B1D - Spa lock
+0B1E - Temperature lock
+0B1F - Clean cycle
+0B20 - 01 after the memory button recalled the lights, 00 after everything was switched off
+0B21 - Position of jets 2 total runtime, 0 on this tub
+0B22 - Position of jets 3 total runtime, 0 on this tub
+0B23 - Position of blower total runtime, 0 on this tub
+0B24 - Position of lights total runtime. Did not move while the lights on the external module were used.
+0B25 - 01 = normal, 03 = clean cycle running
+0B27 - Unknown, 00
+0B29 - 32 bit value and a checksum (0xFF minus the sum), 220 on this tub: DC0000000023 [DF0000000020]
+0B2A - Circulation pump runtime (*)
+0B2B - Position of jets 1 low runtime, 0 on this tub
+0B2C - Position of jets 2 low runtime, 0 on this tub
+0B2D - Unknown, counts seconds together with the circulation pump
+0B2E - Unknown, 0B000000 [00000000]
+0B2F - Set point and water temperature, ASCII. The list ends here. In the `0256` status, voltage, current, power, filter times, PCB temperature and clock come next.
+
+(*) 32 bit Little-Endian, in seconds. Compared with a metering plug over 14.5 hours.
+```
+
+The lights on this tub are on a separate module at address `0x20`. The usual `1702` light command to the IQ2020 has no effect, but the module can be addressed directly, the same way the IQ2020 does it:
+```
+20 01 40 1701NNAA       <-- Level
+01 20 80 1701AABBCCDD   <-- Level of the 4 zones, 0 to 5
+20 01 40 17020400       <-- Is a cycle running?
+01 20 80 1702AABBCCDD   <-- 1 for every zone with a running cycle
+20 01 40 1703NNAA       <-- Speed of the cycle
+01 20 80 1703AABBCCDD   <-- Speed of the 4 zones, 0 = no cycle running, 1 = slow, 2 = normal, 3 = fast
+20 01 40 1705NNAA       <-- Color
+01 20 80 1705AABBCCDD   <-- Color of the 4 zones, 0 = cycle off, 1 to 7 = colors, 8 = cycle
+
+NN = Zone 0 to 3, 4 for all zones
+AA = Action, 00 = only read
+     Level: 02 = lower, 03 = higher, 12 = off, 13 = on
+     Speed: 06 = slower, 07 = faster
+     Color: 04 = previous, 05 = next, the 9 positions form a ring
+```
+Slower at speed 1 stops the cycle, the color stays 8. Faster on a zone without a cycle sets its color to 8 and starts the cycle at speed 2. A request without zone and action, like `20 1F 40 1703`, reads all zones as well.
+
+When somebody uses the panel, the IQ2020 also sends `170400` (reply `170401`), `2001` (reply `2001301208`) and `200204` (reply `200204`) to the module. Their meaning is not known.
+
+See [Older IQ2020 boards](older-boards.md) for the configuration that uses all of this.
 
 # Coolzone
 
